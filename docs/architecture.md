@@ -1,0 +1,98 @@
+# Yutani architecture
+
+## Runtime topology
+
+```mermaid
+flowchart LR
+    Browser["Local Web UI"]
+    WS["Axum HTTP + WebSocket<br/>127.0.0.1:7700"]
+    CLI["CLI"]
+    Core["Shared Rust core<br/>authoritative state actor"]
+    Events["Event broadcast"]
+    MDNS["mDNS / DNS-SD<br/>_yutani._tcp.local."]
+    Peer["TLS 1.3 peer listener<br/>LAN interface :7701"]
+    Remote["Remote Yutani peer"]
+
+    Browser <-->|"same-origin WS"| WS
+    WS <-->|"commands / snapshots"| Core
+    CLI <-->|"same core API"| Core
+    Core --> Events
+    Events --> WS
+    Core -->|"register only after listener is ready"| MDNS
+    MDNS <-->|"LAN discovery"| Remote
+    Remote <-->|"direct TLS connection"| Peer
+    Peer <-->|"transfer tasks + state events"| Core
+```
+
+## Responsibilities
+
+- **Shared Rust core:** owns receive-mode state, pending approvals, active transfers, device identity, and lifecycle transitions.
+- **Axum:** serves the bundled UI on loopback and bridges WebSocket commands/events. It does not perform LAN discovery or transfer file data.
+- **mDNS/DNS-SD:** advertises receiving devices through `_yutani._tcp.local.`. TXT records contain only protocol/device metadata and a certificate fingerprint, never filenames or transfer contents.
+- **TLS peer listener:** accepts direct peer connections on a separate transfer port. The UI port and transfer port are deliberately separate because ordinary HTTP/WebSocket traffic and the peer TLS protocol must not compete for the same TCP listener.
+- **CLI:** invokes the same core operations as the Web UI. It does not implement a second transfer engine.
+
+The `serve --port 7700` option configures the loopback web dashboard. The peer listener uses its own transfer port (7701 by default); DNS-SD publishes the actual transfer port.
+
+## Receive-mode state machine
+
+Only the core state actor may change receive mode. Web UI and CLI requests enter the same command queue. The actor serializes lifecycle changes and never holds a state lock across network I/O.
+
+### Enable
+
+1. Move from `disabled` to `starting`; duplicate enable requests are idempotent.
+2. Bind the peer TLS listener and determine its actual port.
+3. Start the accept loop and mark the listener ready.
+4. Register `_yutani._tcp.local.` with the listener's actual port and device metadata.
+5. Publish `ReceiveModeChanged { enabled: true }`.
+
+The mDNS service is not visible before the listener is accepting connections. This prevents discovery from showing a receiver that cannot yet accept a transfer.
+
+### Disable
+
+1. Mark receive mode as `stopping` immediately so new offers are rejected.
+2. Deregister the mDNS service and wait for deregistration to complete.
+3. Stop accepting new peer connections.
+4. Let already-approved transfers finish; pending offers are rejected.
+5. Publish `ReceiveModeChanged { enabled: false }`.
+
+Disabling receive mode does not silently cancel files that the recipient already approved. Shutting down the whole process is a separate cancellation path.
+
+## Message and transfer lifecycle
+
+1. Peers establish TLS 1.3, then exchange `Handshake` control messages in both directions.
+2. Each side verifies that the handshake device identity matches the certificate identity.
+3. The TLS exporter produces a per-session short authentication string (SAS). Both users compare the same six-digit code or four-word phrase. A transfer must not begin until the receiving user approves the request and the first-contact SAS check succeeds.
+4. The sender sends `TransferOffer` with a safe display filename, exact byte length, expected BLAKE3 digest, and chunk-size limit.
+5. The receiver presents the offer and SAS. `TransferAccept` is sent only after explicit user approval; otherwise the receiver sends `TransferReject`.
+6. The sender streams ordered `FileChunk` frames. The receiver writes to a temporary file, enforces the declared length and sequence, and updates a BLAKE3 hasher incrementally.
+7. Once exactly the declared number of bytes has arrived, the receiver verifies the digest, atomically moves the temporary file into the chosen destination, and sends `TransferComplete`.
+
+A disconnect before verification is a failed transfer, never a completed file. The receiver never uses the sender-provided filename as an unchecked filesystem path.
+
+## Frame format and memory bounds
+
+The outer frame uses `tokio_util::codec::LengthDelimitedCodec`: a four-byte unsigned big-endian body length followed by the frame body. The codec is configured with `MAX_WIRE_FRAME_SIZE`.
+
+The first body byte identifies the frame:
+
+- `0x01`: JSON control message, limited to 64 KiB.
+- `0x02`: binary file chunk.
+
+A file-chunk body contains the kind byte, 16-byte transfer UUID, 8-byte big-endian sequence number, 4-byte big-endian payload length, and at most 1 MiB of file data. The receiver validates the payload length against both the frame length and negotiated chunk limit.
+
+This keeps file contents out of JSON and bounds per-frame memory. Large files are streamed rather than loaded into memory.
+
+## Discovery distinction
+
+Advertising and browsing are different operations. **Advertising is always gated by explicit receive-mode opt-in.** The standalone `yutani discover` command performs a temporary passive browse so users can find other receivers even when their own device is not accepting files. It does not publish this device or make it reachable as a receiver.
+
+## Trust model
+
+- The device's Ed25519 private key and self-signed certificate are generated once and stored locally with restrictive permissions.
+- The certificate fingerprint advertised through mDNS is a discovery hint, not an authenticated identity by itself.
+- First-contact pairing is confirmed using a short authentication string derived from TLS 1.3 exporter material. Both endpoints display the same value for manual comparison before a transfer is approved.
+- After a successful first-contact comparison, the peer certificate fingerprint is pinned locally for subsequent connections.
+- A mismatch aborts the connection. There is no global invalid-certificate bypass and no third-party CA, relay, or key server.
+
+The certificate verification and first-contact pinning implementation must use Rustls APIs and must be reviewed carefully in the identity and transport phases. No custom cipher, key exchange, signature scheme, or cryptographic primitive is introduced.
