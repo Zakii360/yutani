@@ -203,6 +203,13 @@ async fn receive(directory: PathBuf, port: u16) -> Result<()> {
             _ = tokio::signal::ctrl_c() => break,
             event = events.recv() => {
                 match event {
+                    Ok(YutaniEvent::IncomingPairingRequest { request_id, peer, sas }) => {
+                        println!();
+                        println!("Connection request from {}", peer.name);
+                        println!("Compare this code on both devices: {sas}");
+                        let approved = read_yes_no("Do the codes match? Allow this device? [y/N] ")?;
+                        app.confirm_incoming_peer(request_id, approved).await?;
+                    }
                     Ok(YutaniEvent::IncomingTransfer { peer, sas, offer }) => {
                         println!();
                         println!("Incoming file from {}", peer.name);
