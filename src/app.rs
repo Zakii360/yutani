@@ -1,14 +1,14 @@
 //! Shared application state used by the command line and local dashboard.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use thiserror::Error;
@@ -33,6 +33,8 @@ use crate::{
 
 const OFFER_TIMEOUT: Duration = Duration::from_secs(120);
 const EVENT_CAPACITY: usize = 256;
+const HANDSHAKE_ATTEMPT_WINDOW: Duration = Duration::from_secs(10 * 60);
+const MAX_HANDSHAKES_PER_ADDRESS: usize = 5;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -110,6 +112,7 @@ pub struct App {
     identity: Arc<Identity>,
     data_dir: PathBuf,
     peer_store: Mutex<PeerStore>,
+    handshake_attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     downloads_dir: PathBuf,
     discovery: Mutex<Discovery>,
     peers: RwLock<HashMap<DeviceId, DeviceInfo>>,
@@ -138,6 +141,7 @@ impl App {
             identity,
             data_dir,
             peer_store: Mutex::new(peer_store),
+            handshake_attempts: Mutex::new(HashMap::new()),
             downloads_dir: downloads_dir.into(),
             discovery: Mutex::new(discovery),
             peers: RwLock::new(HashMap::new()),
@@ -280,10 +284,17 @@ impl App {
                     }
                     accepted = listener.accept() => {
                         match accepted {
-                            Ok((socket, _address)) => {
+                            Ok((socket, address)) => {
                                 let app = Arc::clone(&app);
                                 tokio::spawn(async move {
-                                    app.handle_incoming(socket).await;
+                                    if app.allow_handshake(address.ip()).await {
+                                        app.handle_incoming(socket).await;
+                                    } else {
+                                        tracing::warn!(
+                                            remote = %address.ip(),
+                                            "rate limited incoming peer handshake"
+                                        );
+                                    }
                                 });
                             }
                             Err(_) => break,
@@ -607,6 +618,38 @@ impl App {
     pub async fn shutdown(&self) {
         let _ = self.disable_receive().await;
         self.stop_discovery().await;
+    }
+
+    async fn allow_handshake(&self, address: IpAddr) -> bool {
+        let mut attempts = self.handshake_attempts.lock().await;
+        let now = Instant::now();
+
+        let allowed = {
+            let history = attempts.entry(address).or_default();
+            while history
+                .front()
+                .is_some_and(|attempt| now.duration_since(*attempt) >= HANDSHAKE_ATTEMPT_WINDOW)
+            {
+                history.pop_front();
+            }
+
+            if history.len() >= MAX_HANDSHAKES_PER_ADDRESS {
+                false
+            } else {
+                history.push_back(now);
+                true
+            }
+        };
+
+        if attempts.len() > 512 {
+            attempts.retain(|_, history| {
+                history
+                    .back()
+                    .is_some_and(|attempt| now.duration_since(*attempt) < HANDSHAKE_ATTEMPT_WINDOW)
+            });
+        }
+
+        allowed
     }
 
     async fn handle_incoming(self: Arc<Self>, socket: TcpStream) {
