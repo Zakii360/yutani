@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, State, WebSocketUpgrade},
-    http::StatusCode,
+    http::{HeaderMap, header::ORIGIN, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -34,6 +34,7 @@ enum WebError {
     BadRequest(String),
     Io(std::io::Error),
     App(AppError),
+    Forbidden,
 }
 
 impl IntoResponse for WebError {
@@ -42,15 +43,17 @@ impl IntoResponse for WebError {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
             Self::Io(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
             Self::App(error) => (StatusCode::BAD_REQUEST, error.to_string()),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "request origin is not allowed".to_owned()),
         };
 
         (status, message).into_response()
     }
 }
 
-#[derive(Serialize)]
-struct ApiError {
-    error: String,
+#[derive(Clone)]
+struct WebState {
+    app: Arc<App>,
+    origin: String,
 }
 
 pub async fn serve(app: Arc<App>, port: u16) -> Result<(), std::io::Error> {
@@ -58,12 +61,17 @@ pub async fn serve(app: Arc<App>, port: u16) -> Result<(), std::io::Error> {
     let listener = tokio::net::TcpListener::bind(address).await?;
     let actual = listener.local_addr()?;
 
+    let state = WebState {
+        app,
+        origin: format!("http://{actual}"),
+    };
+
     let router = Router::new()
         .route("/", get(index))
         .route("/ws", get(websocket))
         .route("/api/send/{device_id}", post(upload))
         .layer(DefaultBodyLimit::disable())
-        .with_state(app);
+        .with_state(state);
 
     println!("Yutani dashboard: http://{actual}/");
     axum::serve(listener, router)
@@ -81,10 +89,17 @@ async fn index() -> Response {
 }
 
 async fn websocket(
-    State(app): State<Arc<App>>,
+    State(state): State<WebState>,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
-) -> impl IntoResponse {
-    upgrade.on_upgrade(move |socket| handle_socket(socket, app))
+) -> Response {
+    if !origin_matches(&headers, &state.origin) {
+        return WebError::Forbidden.into_response();
+    }
+
+    upgrade
+        .on_upgrade(move |socket| handle_socket(socket, state.app))
+        .into_response()
 }
 
 async fn handle_socket(socket: axum::extract::ws::WebSocket, app: Arc<App>) {
@@ -204,10 +219,16 @@ async fn handle_command(app: &Arc<App>, command: UiCommand) -> Result<(), AppErr
 }
 
 async fn upload(
-    State(app): State<Arc<App>>,
+    State(state): State<WebState>,
+    headers: HeaderMap,
     Path(device_id): Path<Uuid>,
     mut multipart: Multipart,
 ) -> Result<Json<OutgoingRequestInfo>, WebError> {
+    if !origin_matches(&headers, &state.origin) {
+        return Err(WebError::Forbidden);
+    }
+
+    let app = state.app;
     let mut saved_file: Option<(PathBuf, PathBuf)> = None;
 
     while let Some(mut field) = multipart
@@ -282,6 +303,13 @@ async fn upload(
     }
 }
 
+fn origin_matches(headers: &HeaderMap, expected_origin: &str) -> bool {
+    headers
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|origin| origin == expected_origin)
+}
+
 fn safe_upload_name(name: &str) -> String {
     let base = name
         .rsplit(|character| character == '/' || character == '\\')
@@ -309,5 +337,27 @@ fn safe_upload_name(name: &str) -> String {
         "upload".to_owned()
     } else {
         safe
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn dashboard_accepts_only_its_own_origin() {
+        let expected = "http://127.0.0.1:7700";
+        let mut headers = HeaderMap::new();
+
+        headers.insert(ORIGIN, HeaderValue::from_static("http://127.0.0.1:7700"));
+        assert!(origin_matches(&headers, expected));
+
+        headers.insert(ORIGIN, HeaderValue::from_static("https://example.com"));
+        assert!(!origin_matches(&headers, expected));
+
+        headers.remove(ORIGIN);
+        assert!(!origin_matches(&headers, expected));
     }
 }
