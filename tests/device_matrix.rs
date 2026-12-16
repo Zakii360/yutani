@@ -75,10 +75,10 @@ async fn three_mock_devices_forward_a_file_over_two_direct_links() -> Result<(),
     windows_trust.pin(windows_peer.remote_identity())?;
     macos_trust.pin(macos_peer.remote_identity())?;
     assert!(
-        PeerStore::load(root.join("windows"))?.verify(macos_peer.remote_identity())?
+        PeerStore::load(root.join("windows"))?.verify(windows_peer.remote_identity())?
     );
     assert!(
-        PeerStore::load(root.join("macos"))?.verify(windows_peer.remote_identity())?
+        PeerStore::load(root.join("macos"))?.verify(macos_peer.remote_identity())?
     );
 
     let send = windows_peer.send_file(&source, |_| {});
