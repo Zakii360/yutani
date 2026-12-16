@@ -630,7 +630,7 @@ impl App {
                 .front()
                 .is_some_and(|attempt| now.duration_since(*attempt) >= HANDSHAKE_ATTEMPT_WINDOW)
             {
-                history.pop_front();
+                let _ = history.pop_front();
             }
 
             if history.len() >= MAX_HANDSHAKES_PER_ADDRESS {
