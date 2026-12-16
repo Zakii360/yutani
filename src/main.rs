@@ -1,3 +1,7 @@
-fn main() {
-    eprintln!("Yutani CLI is not wired up yet. CLI implementation is scheduled for Phase 4.");
+#[tokio::main]
+async fn main() {
+    if let Err(error) = yutani::cli::run().await {
+        eprintln!("yutani: {error:#}");
+        std::process::exit(1);
+    }
 }
