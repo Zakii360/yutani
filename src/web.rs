@@ -11,7 +11,6 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use rust_embed::RustEmbed;
-use serde::Serialize;
 use tokio::{
     fs::{self, OpenOptions},
     io::AsyncWriteExt,
