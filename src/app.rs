@@ -468,7 +468,8 @@ impl App {
         Ok(())
     }
 
-    pub async fn accept_transfer(        self: &Arc<Self>,
+    pub async fn accept_transfer(
+        self: &Arc<Self>,
         transfer_id: Uuid,
     ) -> Result<(), AppError> {
         let Some(mut pending) = self.pending_incoming.lock().await.remove(&transfer_id) else {
