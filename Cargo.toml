@@ -1,0 +1,61 @@
+[package]
+name = "yutani"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Direct, encrypted peer-to-peer file transfers over local networks."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Zakii360/yutani"
+keywords = ["p2p", "file-transfer", "lan", "networking", "encryption"]
+categories = ["network-programming", "command-line-utilities"]
+
+[lib]
+name = "yutani"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yutani"
+path = "src/main.rs"
+
+[dependencies]
+# Async runtime
+tokio = { version = "~1.54.2", features = ["full"] }
+tokio-util = { version = "~0.7.20", features = ["codec"] }
+bytes = "~1.12.1"
+futures-util = "~0.3.34"
+
+# CLI and terminal
+clap = { version = "~4.6.10", features = ["derive"] }
+indicatif = "~0.18.6"
+
+# LAN discovery
+mdns-sd = "~0.22.1"
+
+# TLS and persistent device identity
+rustls = { version = "~0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "~0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+rcgen = { version = "~0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls-pki-types = "~1.16.0"
+
+# Streaming integrity
+blake3 = "~1.8.9"
+
+# Local web server and embedded UI
+axum = { version = "~0.8.9", features = ["ws"] }
+rust-embed = "~8.13.0"
+
+# Protocol serialization
+serde = { version = "~1.0.230", features = ["derive"] }
+serde_json = "~1.0.157"
+
+# IDs and errors
+uuid = { version = "~1.29.3", features = ["v4", "serde"] }
+thiserror = "~2.0.21"
+anyhow = "~1.0.105"
+
+# Structured logging
+tracing = "~0.1.44"
+tracing-subscriber = { version = "~0.3.24", features = ["env-filter", "fmt"] }
+
+[lints.rust]
+unsafe_code = "forbid"
