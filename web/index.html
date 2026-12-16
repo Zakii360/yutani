@@ -284,6 +284,9 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
         break;
       case "incoming_pairing_request":
         pairings.set(data.request_id,data); renderPairings(); break;
+      case "peer_key_changed":
+        alert("Blocked " + data.peer.name + ": its saved identity key has changed.\n\nExpected: " + data.expected_fingerprint + "\nReceived: " + data.actual_fingerprint);
+        break;
       case "incoming_transfer":
         incoming.set(data.offer.transfer_id,data); renderIncoming(); break;
       case "transfer_progress":
