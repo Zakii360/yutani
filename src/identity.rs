@@ -87,12 +87,16 @@ impl Identity {
 
         let path = directory.join(IDENTITY_FILE);
 
-        match fs::read_to_string(&path) {
-            Ok(contents) => {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err(IdentityError::InvalidIdentityFile);
+                }
+
                 #[cfg(unix)]
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
-                Self::from_json(&contents)
+                Self::load_existing(&path)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let identity = Self::generate(device_name)?;
@@ -147,9 +151,10 @@ impl Identity {
     }
 
     fn load_existing(path: &Path) -> Result<Self, IdentityError> {
-        let contents = fs::read_to_string(path)?;
         #[cfg(unix)]
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+
+        let contents = fs::read_to_string(path)?;
         Self::from_json(&contents)
     }
 
@@ -223,20 +228,6 @@ impl Identity {
         }
     }
 
-    fn from_parts_for_test(
-        device_id: DeviceId,
-        device_name: String,
-        certificate_der: Vec<u8>,
-        key_pair: KeyPair,
-    ) -> Self {
-        Self {
-            device_id,
-            device_name,
-            fingerprint: certificate_fingerprint(&certificate_der),
-            certificate_der,
-            key_pair,
-        }
-    }
 }
 
 fn write_new_file(path: &Path, contents: &[u8]) -> std::io::Result<bool> {
