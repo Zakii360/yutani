@@ -211,6 +211,11 @@ pub enum YutaniEvent {
         peer: PeerIdentity,
         sas: String,
     },
+    PeerKeyChanged {
+        peer: PeerIdentity,
+        expected_fingerprint: String,
+        actual_fingerprint: String,
+    },
     IncomingTransfer {
         peer: PeerIdentity,
         sas: String,
