@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use rust_embed::RustEmbed;
 use serde::Serialize;
 use tokio::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::AsyncWriteExt,
 };
 use uuid::Uuid;
