@@ -526,7 +526,10 @@ impl PeerConnection {
             Err(error) => {
                 drop(temporary_file);
                 let _ = fs::remove_file(&temporary_path).await;
-                if !matches!(&error, TransportError::TransferCancelled) {
+                if !matches!(
+                    &error,
+                    TransportError::TransferCancelled | TransportError::Disconnected
+                ) {
                     let (code, message) = match &error {
                         TransportError::InvalidFrame => (
                             ProtocolErrorCode::InvalidFrame,
@@ -938,7 +941,7 @@ where
         let frame = frames
             .next()
             .await
-            .ok_or(TransportError::UnexpectedMessage)??;
+            .ok_or(TransportError::Disconnected)??;
 
         match decode_frame(frame)? {
             PeerFrame::FileChunk(chunk) => {
@@ -1060,7 +1063,7 @@ async fn publish_without_overwrite(
 
         match fs::hard_link(temporary_path, &candidate).await {
             Ok(()) => {
-                fs::remove_file(temporary_path).await?;
+                let _ = fs::remove_file(temporary_path).await;
                 return Ok(candidate);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
