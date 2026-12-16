@@ -390,6 +390,12 @@ impl PeerConnection {
             {
                 return Err(TransportError::TransferRejected(reject.reason));
             }
+            PeerFrame::Control(ControlMessage::ProtocolError(error)) => {
+                return Err(TransportError::PeerProtocolError {
+                    code: error.code,
+                    message: error.message,
+                });
+            }
             _ => return Err(TransportError::UnexpectedMessage),
         }
 
