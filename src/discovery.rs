@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use mdns_sd::{Receiver, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo, UnregisterStatus};
+use mdns_sd::{
+    Receiver, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo, UnregisterStatus,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -246,9 +248,9 @@ fn valid_discovered_name(name: &str) -> bool {
 }
 
 fn valid_fingerprint(fingerprint: &str) -> bool {
-    fingerprint
-        .strip_prefix("blake3:")
-        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    fingerprint.strip_prefix("blake3:").is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 #[cfg(test)]
