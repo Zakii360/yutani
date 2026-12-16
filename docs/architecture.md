@@ -105,3 +105,20 @@ The identity lives in `identity.json` inside a dedicated Yutani data directory. 
 The private key is stored unencrypted on disk. On Unix, the directory is set to mode `0700` and the file to `0600`. On Windows, the file inherits the directory's access-control list, so the application data directory must remain user-private. Do not sync or share this file.
 
 The advertised fingerprint is a BLAKE3 digest of the DER certificate and is labelled `blake3:`. It is a discovery hint only. A peer must still authenticate the TLS certificate and perform first-contact comparison before trusting the device.
+
+
+## Direct transport
+
+A peer connection begins with a small bounded preface exchange that carries each device's existing self-signed certificate. This is not treated as authentication. Each side then configures Rustls to trust only the exact certificate received from the other side and establishes mutual TLS with TLS 1.3 only. The authenticated certificate received inside TLS must byte-match the preface certificate.
+
+If a peer fingerprint is known from discovery or a previous trust decision, it is checked before the TLS handshake. On first contact, each side derives the same six-digit comparison code from the TLS exporter. Users must compare it on both devices before approving a transfer. There is no accept-all certificate verifier.
+
+After TLS is established, the peers exchange protocol version, device ID, display name and certificate fingerprint. The fingerprint must match the certificate authenticated by TLS. The first-contact code is session-specific; it is not a replacement for saving a peer fingerprint after the user confirms the connection.
+
+## File transfer implementation
+
+The sender hashes the file before creating the offer, then hashes it again while streaming. If the source changes between those passes, the sender cancels the transfer. The receiver accepts only the expected transfer ID and contiguous chunk sequence, enforces the negotiated chunk size and declared file size, and hashes data as it writes.
+
+Incoming data is written to a uniquely named temporary file in the user's selected destination directory. The receiver sanitizes the display filename, verifies the BLAKE3 digest, syncs the file, and publishes it without overwriting an existing file. Name collisions use a numbered suffix. A completion acknowledgement is sent only after verification and publication.
+
+The transport API exposes the offer, approval/rejection, progress, send, and receive operations. The CLI and Web UI will call these same methods in Phase 4.
