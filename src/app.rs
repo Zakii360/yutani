@@ -370,19 +370,11 @@ impl App {
             },
         );
 
-        let _ = self.events.send(YutaniEvent::OutgoingPairingRequest {
-            request_id,
-            peer,
-            sas,
-            file_name: request.file_name.clone(),
-            file_size: request.file_size,
-        });
-
         Ok(request)
     }
 
     pub async fn attach_outgoing_cleanup(
-        &self,
+        self: &Arc<Self>,
         request_id: Uuid,
         directory: PathBuf,
     ) -> Result<(), AppError> {
@@ -391,6 +383,21 @@ impl App {
             .get_mut(&request_id)
             .ok_or(AppError::OutgoingRequestNotFound)?;
         request.cleanup_dir = Some(directory);
+        drop(pending);
+
+        let app = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(OFFER_TIMEOUT).await;
+            if let Some(app) = app.upgrade() {
+                let expired = app.pending_outgoing.lock().await.remove(&request_id);
+                if let Some(request) = expired {
+                    if let Some(directory) = request.cleanup_dir {
+                        let _ = tokio::fs::remove_dir_all(directory).await;
+                    }
+                }
+            }
+        });
+
         Ok(())
     }
 
@@ -573,6 +580,14 @@ impl App {
             peer,
             sas,
         });
+
+        let app = Arc::downgrade(&self);
+        tokio::spawn(async move {
+            tokio::time::sleep(OFFER_TIMEOUT).await;
+            if let Some(app) = app.upgrade() {
+                app.pending_peers.lock().await.remove(&request_id);
+            }
+        });
     }
 
     async fn wait_for_offer(self: Arc<Self>, mut pending: PendingPeer) {
@@ -599,10 +614,19 @@ impl App {
             },
         );
 
+        let transfer_id = offer.transfer_id;
         let _ = self.events.send(YutaniEvent::IncomingTransfer {
             peer,
             sas,
             offer,
+        });
+
+        let app = Arc::downgrade(&self);
+        tokio::spawn(async move {
+            tokio::time::sleep(OFFER_TIMEOUT).await;
+            if let Some(app) = app.upgrade() {
+                app.pending_incoming.lock().await.remove(&transfer_id);
+            }
         });
     }
 }
