@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     identity::Identity,
-    protocol::{DeviceInfo, PROTOCOL_VERSION},
+    protocol::{DeviceId, DeviceInfo, PROTOCOL_VERSION},
 };
 
 pub const SERVICE_TYPE: &str = "_yutani._tcp.local.";
@@ -41,7 +41,7 @@ pub enum DiscoveryError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoveryEvent {
     DeviceFound(DeviceInfo),
-    DeviceLost(Uuid),
+    DeviceLost(DeviceId),
 }
 
 /// Owns one mDNS daemon for this process.
@@ -51,14 +51,14 @@ pub enum DiscoveryEvent {
 /// operation and requires the caller to explicitly pass receive_enabled=true.
 pub struct Discovery {
     daemon: ServiceDaemon,
-    local_device_id: Uuid,
+    local_device_id: DeviceId,
     browser: Option<Receiver<ServiceEvent>>,
-    known_services: HashMap<String, Uuid>,
+    known_services: HashMap<String, DeviceId>,
     advertised_service: Option<String>,
 }
 
 impl Discovery {
-    pub fn new(local_device_id: Uuid) -> Result<Self, DiscoveryError> {
+    pub fn new(local_device_id: DeviceId) -> Result<Self, DiscoveryError> {
         Ok(Self {
             daemon: ServiceDaemon::new()?,
             local_device_id,
@@ -189,7 +189,7 @@ impl Discovery {
     }
 }
 
-fn parse_service(service: &ResolvedService, local_device_id: Uuid) -> Option<DeviceInfo> {
+fn parse_service(service: &ResolvedService, local_device_id: DeviceId) -> Option<DeviceInfo> {
     if !service.is_valid() || service.ty_domain != SERVICE_TYPE || service.port == 0 {
         return None;
     }
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(device.id, peer_id);
         assert_eq!(device.name, "Office desktop");
         assert_eq!(device.port, 7701);
-        assert_eq!(device.addresses, vec!["192.168.1.25"]);
+        assert_eq!(device.addresses, vec!["192.168.1.25".to_owned()]);
 
         assert!(parse_service(&service, peer_id).is_none());
         Ok(())
