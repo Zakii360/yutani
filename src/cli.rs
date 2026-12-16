@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     io::{self, Write},
-    net::IpAddr,
     path::PathBuf,
     time::{Duration, Instant},
 };
