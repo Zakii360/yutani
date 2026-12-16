@@ -111,9 +111,11 @@ The advertised fingerprint is a BLAKE3 digest of the DER certificate and is labe
 
 A peer connection begins with a small bounded preface exchange that carries each device's existing self-signed certificate. This is not treated as authentication. Each side then configures Rustls to trust only the exact certificate received from the other side and establishes mutual TLS with TLS 1.3 only. The authenticated certificate received inside TLS must byte-match the preface certificate.
 
-If a peer fingerprint is known from discovery or a previous trust decision, it is checked before the TLS handshake. On first contact, each side derives the same six-digit comparison code from the TLS exporter. Users must compare it on both devices before approving a transfer. There is no accept-all certificate verifier.
+If a peer fingerprint is known from discovery or a previous trust decision, it is checked before the TLS handshake. Each side derives the same six-digit comparison code from the TLS exporter. The transport does not allow sending or accepting a file until the local caller explicitly confirms that the code matches on both devices. There is no accept-all certificate verifier.
 
-After TLS is established, the peers exchange protocol version, device ID, display name and certificate fingerprint. The fingerprint must match the certificate authenticated by TLS. The first-contact code is session-specific; it is not a replacement for saving a peer fingerprint after the user confirms the connection.
+The transport accepts an optional expected fingerprint, but Phase 3 does not yet include the persistent peer-pin database or a pairing screen. Those belong in the shared application state and user interface in Phase 4.
+
+After TLS is established, the peers exchange protocol version, device ID, display name and certificate fingerprint. The fingerprint must match the certificate authenticated by TLS. The comparison code is session-specific; it is not a replacement for saving a peer fingerprint after the user confirms the connection.
 
 ## File transfer implementation
 
