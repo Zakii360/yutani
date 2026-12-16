@@ -1,0 +1,535 @@
+//! Shared application state used by the command line and local dashboard.
+
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use thiserror::Error;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{broadcast, oneshot, watch, Mutex, RwLock},
+    task::JoinHandle,
+    time::timeout,
+};
+use uuid::Uuid;
+
+use crate::{
+    discovery::{Discovery, DiscoveryError, DiscoveryEvent},
+    identity::Identity,
+    protocol::{
+        DeviceId, DeviceInfo, PeerIdentity, TransferOffer, TransferProgress, TransferRejectReason,
+        TransferStatus, YutaniEvent, DEFAULT_TRANSFER_PORT,
+    },
+    transport::{ExpectedPeer, PeerConnection, TransportError},
+};
+
+const OFFER_TIMEOUT: Duration = Duration::from_secs(120);
+const EVENT_CAPACITY: usize = 256;
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("discovery failed: {0}")]
+    Discovery(#[from] DiscoveryError),
+    #[error("peer transport failed: {0}")]
+    Transport(#[from] TransportError),
+    #[error("file system operation failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("no discovered device matches that target")]
+    DeviceNotFound,
+    #[error("more than one device matches that target")]
+    AmbiguousDevice,
+    #[error("receive mode is already enabled")]
+    AlreadyReceiving,
+    #[error("receive mode is not enabled")]
+    NotReceiving,
+    #[error("no pending transfer has that ID")]
+    PendingTransferNotFound,
+    #[error("no pending outgoing request has that ID")]
+    OutgoingRequestNotFound,
+    #[error("device has no usable network address")]
+    NoPeerAddress,
+    #[error("the requested file is not a regular file")]
+    InvalidFile,
+    #[error("the incoming connection could not be accepted")]
+    ListenerFailed,
+}
+
+struct ReceiveTask {
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+struct BrowseTask {
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+struct PendingIncoming {
+    connection: PeerConnection,
+    offer: TransferOffer,
+    peer: PeerIdentity,
+    sas: String,
+}
+
+struct PendingOutgoing {
+    connection: PeerConnection,
+    path: PathBuf,
+    file_name: String,
+    file_size: u64,
+    peer: PeerIdentity,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OutgoingRequestInfo {
+    pub request_id: Uuid,
+    pub peer: PeerIdentity,
+    pub sas: String,
+    pub file_name: String,
+    pub file_size: u64,
+}
+
+/// Application state shared by the CLI and the local Web UI.
+pub struct App {
+    identity: Arc<Identity>,
+    data_dir: PathBuf,
+    downloads_dir: PathBuf,
+    discovery: Mutex<Discovery>,
+    peers: RwLock<HashMap<DeviceId, DeviceInfo>>,
+    events: broadcast::Sender<YutaniEvent>,
+    receive_enabled: AtomicBool,
+    receive_task: Mutex<Option<ReceiveTask>>,
+    browse_task: Mutex<Option<BrowseTask>>,
+    pending_incoming: Mutex<HashMap<Uuid, PendingIncoming>>,
+    pending_outgoing: Mutex<HashMap<Uuid, PendingOutgoing>>,
+}
+
+impl App {
+    pub fn new(
+        identity: Identity,
+        data_dir: impl Into<PathBuf>,
+        downloads_dir: impl Into<PathBuf>,
+    ) -> Result<Arc<Self>, AppError> {
+        let identity = Arc::new(identity);
+        let discovery = Discovery::new(identity.device_id())?;
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+
+        Ok(Arc::new(Self {
+            identity,
+            data_dir: data_dir.into(),
+            downloads_dir: downloads_dir.into(),
+            discovery: Mutex::new(discovery),
+            peers: RwLock::new(HashMap::new()),
+            events,
+            receive_enabled: AtomicBool::new(false),
+            receive_task: Mutex::new(None),
+            browse_task: Mutex::new(None),
+            pending_incoming: Mutex::new(HashMap::new()),
+            pending_outgoing: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<YutaniEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn is_receiving(&self) -> bool {
+        self.receive_enabled.load(Ordering::Acquire)
+    }
+
+    pub async fn devices(&self) -> Vec<DeviceInfo> {
+        let mut devices = self.peers.read().await.values().cloned().collect::<Vec<_>>();
+        devices.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+        devices
+    }
+
+    pub async fn start_discovery(self: &Arc<Self>) -> Result<(), AppError> {
+        let mut slot = self.browse_task.lock().await;
+        if slot.is_some() {
+            return Ok(());
+        }
+
+        let mut discovery = Discovery::new(self.identity.device_id())?;
+        discovery.start_browsing()?;
+
+        let (stop, mut stop_rx) = watch::channel(false);
+        let app = Arc::clone(self);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = stop_rx.changed() => {
+                        if changed.is_err() || *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    event = discovery.next_event() => {
+                        match event {
+                            Ok(DiscoveryEvent::DeviceFound(device)) => {
+                                app.peers.write().await.insert(device.id, device.clone());
+                                let _ = app.events.send(YutaniEvent::DeviceDiscovered(device));
+                            }
+                            Ok(DiscoveryEvent::DeviceLost(id)) => {
+                                app.peers.write().await.remove(&id);
+                                let _ = app.events.send(YutaniEvent::DeviceLost(id));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+            let _ = discovery.stop_browsing();
+        });
+
+        *slot = Some(BrowseTask { stop, task });
+        Ok(())
+    }
+
+    pub async fn stop_discovery(&self) {
+        let task = self.browse_task.lock().await.take();
+        if let Some(task) = task {
+            let _ = task.stop.send(true);
+            let _ = task.task.await;
+        }
+    }
+
+    pub async fn enable_receive(
+        self: &Arc<Self>,
+        port: u16,
+    ) -> Result<(), AppError> {
+        let mut slot = self.receive_task.lock().await;
+        if slot.is_some() {
+            return Err(AppError::AlreadyReceiving);
+        }
+
+        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
+        let actual_port = listener.local_addr()?.port();
+
+        let (stop, mut stop_rx) = watch::channel(false);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let app = Arc::clone(self);
+
+        let task = tokio::spawn(async move {
+            let _ = ready_tx.send(());
+            loop {
+                tokio::select! {
+                    changed = stop_rx.changed() => {
+                        if changed.is_err() || *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((socket, _address)) => {
+                                let app = Arc::clone(&app);
+                                tokio::spawn(async move {
+                                    app.handle_incoming(socket).await;
+                                });
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        });
+
+        ready_rx.await.map_err(|_| AppError::ListenerFailed)?;
+
+        let advertise_result = self
+            .discovery
+            .lock()
+            .await
+            .advertise(&self.identity, actual_port, true);
+
+        if let Err(error) = advertise_result {
+            let _ = stop.send(true);
+            let _ = task.await;
+            return Err(AppError::Discovery(error));
+        }
+
+        self.receive_enabled.store(true, Ordering::Release);
+        *slot = Some(ReceiveTask { stop, task });
+        let _ = self.events.send(YutaniEvent::ReceiveModeChanged { enabled: true });
+        Ok(())
+    }
+
+    pub async fn disable_receive(&self) -> Result<(), AppError> {
+        let mut slot = self.receive_task.lock().await;
+        let Some(task) = slot.take() else {
+            return Ok(());
+        };
+
+        self.receive_enabled.store(false, Ordering::Release);
+        let unregister = self.discovery.lock().await.stop_advertising().await;
+        let _ = task.stop.send(true);
+        let join_result = task.task.await;
+
+        let pending = {
+            let mut pending = self.pending_incoming.lock().await;
+            pending.drain().collect::<Vec<_>>()
+        };
+        for (_, mut transfer) in pending {
+            let _ = transfer
+                .connection
+                .reject_transfer(
+                    transfer.offer.transfer_id,
+                    TransferRejectReason::Busy,
+                )
+                .await;
+        }
+
+        let _ = self.events.send(YutaniEvent::ReceiveModeChanged { enabled: false });
+        unregister?;
+        join_result.map_err(|_| AppError::ListenerFailed)?;
+        Ok(())
+    }
+
+    pub async fn begin_send(
+        self: &Arc<Self>,
+        device_id: DeviceId,
+        path: impl AsRef<Path>,
+    ) -> Result<OutgoingRequestInfo, AppError> {
+        let path = path.as_ref().to_path_buf();
+        let metadata = tokio::fs::metadata(&path).await?;
+        if !metadata.is_file() {
+            return Err(AppError::InvalidFile);
+        }
+
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .ok_or(AppError::InvalidFile)?;
+
+        let device = self
+            .peers
+            .read()
+            .await
+            .get(&device_id)
+            .cloned()
+            .ok_or(AppError::DeviceNotFound)?;
+
+        let address = device
+            .addresses
+            .iter()
+            .filter_map(|address| address.parse::<IpAddr>().ok())
+            .next()
+            .map(|ip| SocketAddr::new(ip, device.port))
+            .ok_or(AppError::NoPeerAddress)?;
+
+        let expected = ExpectedPeer::from(&device);
+        let connection =
+            PeerConnection::connect(address, &self.identity, Some(&expected)).await?;
+
+        let request_id = Uuid::new_v4();
+        let peer = connection.remote_identity().clone();
+        let sas = connection.pairing_code().to_owned();
+        let request = OutgoingRequestInfo {
+            request_id,
+            peer: peer.clone(),
+            sas: sas.clone(),
+            file_name: file_name.clone(),
+            file_size: metadata.len(),
+        };
+
+        self.pending_outgoing.lock().await.insert(
+            request_id,
+            PendingOutgoing {
+                connection,
+                path,
+                file_name,
+                file_size: metadata.len(),
+                peer: peer.clone(),
+            },
+        );
+
+        let _ = self.events.send(YutaniEvent::OutgoingPairingRequest {
+            request_id,
+            peer,
+            sas,
+            file_name: request.file_name.clone(),
+            file_size: request.file_size,
+        });
+
+        Ok(request)
+    }
+
+    pub async fn confirm_outgoing(
+        self: &Arc<Self>,
+        request_id: Uuid,
+        approved: bool,
+    ) -> Result<(), AppError> {
+        let Some(mut pending) = self.pending_outgoing.lock().await.remove(&request_id) else {
+            return Err(AppError::OutgoingRequestNotFound);
+        };
+
+        if !approved {
+            let _ = self.events.send(YutaniEvent::TransferStatusChanged {
+                transfer_id: request_id,
+                status: TransferStatus::Rejected,
+            });
+            return Ok(());
+        }
+
+        pending.connection.confirm_pairing();
+        let app = Arc::clone(self);
+
+        tokio::spawn(async move {
+            match pending
+                .connection
+                .send_file(&pending.path, |progress| {
+                    let _ = app.events.send(YutaniEvent::TransferProgress(progress));
+                })
+                .await
+            {
+                Ok(complete) => {
+                    let _ = app.events.send(YutaniEvent::TransferFinished {
+                        transfer_id: complete.transfer_id,
+                        file_name: pending.file_name,
+                        destination: pending.peer.name,
+                    });
+                }
+                Err(error) => {
+                    let _ = app.events.send(YutaniEvent::TransferFailed {
+                        transfer_id: request_id,
+                        reason: error.to_string(),
+                    });
+                }
+            }
+        });
+
+        Ok(())
+    }
+
+    pub async fn accept_transfer(
+        self: &Arc<Self>,
+        transfer_id: Uuid,
+    ) -> Result<(), AppError> {
+        let Some(mut pending) = self.pending_incoming.lock().await.remove(&transfer_id) else {
+            return Err(AppError::PendingTransferNotFound);
+        };
+
+        pending.connection.confirm_pairing();
+        pending.connection.accept_transfer(transfer_id).await?;
+
+        let app = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = app.events.send(YutaniEvent::TransferStatusChanged {
+                transfer_id,
+                status: TransferStatus::Transferring,
+            });
+
+            match pending
+                .connection
+                .receive_file(&pending.offer, &app.downloads_dir, |progress| {
+                    let _ = app.events.send(YutaniEvent::TransferProgress(progress));
+                })
+                .await
+            {
+                Ok(path) => {
+                    let _ = app.events.send(YutaniEvent::TransferFinished {
+                        transfer_id,
+                        file_name: pending.offer.file_name,
+                        destination: path.to_string_lossy().into_owned(),
+                    });
+                }
+                Err(error) => {
+                    let _ = app.events.send(YutaniEvent::TransferFailed {
+                        transfer_id,
+                        reason: error.to_string(),
+                    });
+                }
+            }
+        });
+
+        Ok(())
+    }
+
+    pub async fn reject_transfer(&self, transfer_id: Uuid) -> Result<(), AppError> {
+        let Some(mut pending) = self.pending_incoming.lock().await.remove(&transfer_id) else {
+            return Err(AppError::PendingTransferNotFound);
+        };
+
+        pending
+            .connection
+            .reject_transfer(transfer_id, TransferRejectReason::Declined)
+            .await?;
+        let _ = self.events.send(YutaniEvent::TransferStatusChanged {
+            transfer_id,
+            status: TransferStatus::Rejected,
+        });
+        Ok(())
+    }
+
+    pub async fn cancel_transfer(&self, transfer_id: Uuid) -> Result<(), AppError> {
+        if self.pending_incoming.lock().await.contains_key(&transfer_id) {
+            return self.reject_transfer(transfer_id).await;
+        }
+
+        Err(AppError::PendingTransferNotFound)
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.disable_receive().await;
+        self.stop_discovery().await;
+    }
+
+    async fn handle_incoming(self: Arc<Self>, socket: TcpStream) {
+        if !self.receive_enabled.load(Ordering::Acquire) {
+            return;
+        }
+
+        let mut connection = match PeerConnection::accept(socket, &self.identity, None).await {
+            Ok(connection) => connection,
+            Err(_) => return,
+        };
+
+        if !self.receive_enabled.load(Ordering::Acquire) {
+            return;
+        }
+
+        let offer = match timeout(OFFER_TIMEOUT, connection.receive_offer()).await {
+            Ok(Ok(offer)) => offer,
+            _ => return,
+        };
+
+        if !self.receive_enabled.load(Ordering::Acquire) {
+            let _ = connection
+                .reject_transfer(offer.transfer_id, TransferRejectReason::Busy)
+                .await;
+            return;
+        }
+
+        let peer = connection.remote_identity().clone();
+        let sas = connection.pairing_code().to_owned();
+
+        self.pending_incoming.lock().await.insert(
+            offer.transfer_id,
+            PendingIncoming {
+                connection,
+                offer: offer.clone(),
+                peer: peer.clone(),
+                sas: sas.clone(),
+            },
+        );
+
+        let _ = self.events.send(YutaniEvent::IncomingTransfer {
+            peer,
+            sas,
+            offer,
+        });
+    }
+}
