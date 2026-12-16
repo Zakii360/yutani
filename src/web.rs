@@ -192,6 +192,12 @@ async fn handle_command(app: &Arc<App>, command: UiCommand) -> Result<(), AppErr
         } => {
             app.confirm_outgoing(request_id, approved).await?;
         }
+        UiCommand::ConfirmIncomingPeer {
+            request_id,
+            approved,
+        } => {
+            app.confirm_incoming_peer(request_id, approved).await?;
+        }
     }
 
     Ok(())
@@ -260,9 +266,13 @@ async fn upload(
 
     match app.begin_send(device_id, &path).await {
         Ok(request) => {
-            let _ = tokio::spawn(async move {
+            if let Err(error) = app
+                .attach_outgoing_cleanup(request.request_id, directory.clone())
+                .await
+            {
                 let _ = fs::remove_dir_all(directory).await;
-            });
+                return Err(WebError::App(error));
+            }
             Ok(Json(request))
         }
         Err(error) => {
