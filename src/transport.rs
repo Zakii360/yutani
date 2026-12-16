@@ -183,19 +183,7 @@ impl PeerConnection {
             let peer_certificate = read_preface(&mut socket).await?;
             verify_expected_fingerprint(&peer_certificate, expected_fingerprint)?;
 
-            let provider = crypto_provider();
-            let mut roots = RootCertStore::empty();
-            roots.add(rustls::pki_types::CertificateDer::from(
-                peer_certificate.clone(),
-            ))?;
-
-            let config = ClientConfig::builder_with_provider(provider)
-                .with_protocol_versions(&[&TLS13])?
-                .with_root_certificates(roots)
-                .with_client_auth_cert(
-                    vec![identity.certificate()],
-                    identity.private_key_der(),
-                )?;
+            let config = client_config(identity, &peer_certificate)?;
 
             let server_name = ServerName::try_from("localhost".to_owned())
                 .map_err(|error| TransportError::Verifier(error.to_string()))?;
@@ -228,26 +216,7 @@ impl PeerConnection {
             verify_expected_fingerprint(&peer_certificate, expected_fingerprint)?;
             write_preface(&mut socket, identity.certificate_der()).await?;
 
-            let provider = crypto_provider();
-            let mut roots = RootCertStore::empty();
-            roots.add(rustls::pki_types::CertificateDer::from(
-                peer_certificate.clone(),
-            ))?;
-
-            let verifier = WebPkiClientVerifier::builder_with_provider(
-                Arc::new(roots),
-                provider.clone(),
-            )
-            .build()
-            .map_err(|error| TransportError::Verifier(error.to_string()))?;
-
-            let config = ServerConfig::builder_with_provider(provider)
-                .with_protocol_versions(&[&TLS13])?
-                .with_client_cert_verifier(verifier)
-                .with_single_cert(
-                    vec![identity.certificate()],
-                    identity.private_key_der(),
-                )?;
+            let config = server_config(identity, &peer_certificate)?;
 
             let tls = TlsAcceptor::from(Arc::new(config))
                 .accept(socket)
@@ -431,7 +400,6 @@ impl PeerConnection {
             });
         }
 
-        let mut extra = [0u8; 1];
         let actual_hash = *hasher.finalize().as_bytes();
 
         match self.receive_frame().await? {
@@ -752,7 +720,7 @@ async fn read_preface(socket: &mut TcpStream) -> Result<Vec<u8>, TransportError>
     Ok(certificate)
 }
 
-fn decode_frame(mut frame: BytesMut) -> Result<PeerFrame, TransportError> {
+fn decode_frame(frame: BytesMut) -> Result<PeerFrame, TransportError> {
     if frame.is_empty() {
         return Err(TransportError::InvalidFrame);
     }
@@ -792,7 +760,6 @@ fn decode_frame(mut frame: BytesMut) -> Result<PeerFrame, TransportError> {
             }
 
             let data = Bytes::copy_from_slice(&frame[FILE_CHUNK_HEADER_SIZE..]);
-            frame.clear();
 
             Ok(PeerFrame::FileChunk(FileChunk {
                 transfer_id,
