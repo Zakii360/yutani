@@ -270,4 +270,34 @@ mod tests {
         assert!(!valid_discovered_name("bad\nname"));
         assert!(!valid_discovered_name(&"x".repeat(129)));
     }
+
+    #[test]
+    fn resolved_service_metadata_becomes_a_peer() -> Result<(), Box<dyn std::error::Error>> {
+        let local_id = Uuid::new_v4();
+        let peer_id = Uuid::new_v4();
+        let properties = [
+            (TXT_VERSION, PROTOCOL_VERSION.to_string()),
+            (TXT_DEVICE_ID, peer_id.to_string()),
+            (TXT_DEVICE_NAME, "Office desktop".to_owned()),
+            (TXT_FINGERPRINT, format!("blake3:{}", "a".repeat(64))),
+        ];
+        let service = ServiceInfo::new(
+            SERVICE_TYPE,
+            "yutani-test",
+            "yutani-test.local.",
+            "192.168.1.25",
+            7701,
+            properties.as_slice(),
+        )?
+        .as_resolved_service();
+
+        let device = parse_service(&service, local_id).ok_or("service should be valid")?;
+        assert_eq!(device.id, peer_id);
+        assert_eq!(device.name, "Office desktop");
+        assert_eq!(device.port, 7701);
+        assert_eq!(device.addresses, vec!["192.168.1.25"]);
+
+        assert!(parse_service(&service, peer_id).is_none());
+        Ok(())
+    }
 }
