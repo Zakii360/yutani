@@ -10,6 +10,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use yutani::{
     identity::Identity,
+    peer_store::PeerStore,
     transport::{ExpectedPeer, PeerConnection, TransportError},
 };
 
@@ -69,6 +70,17 @@ async fn three_mock_devices_forward_a_file_over_two_direct_links() -> Result<(),
     windows_peer.confirm_pairing();
     macos_peer.confirm_pairing();
 
+    let mut windows_trust = PeerStore::load(root.join("windows"))?;
+    let mut macos_trust = PeerStore::load(root.join("macos"))?;
+    windows_trust.pin(windows_peer.remote_identity())?;
+    macos_trust.pin(macos_peer.remote_identity())?;
+    assert!(
+        PeerStore::load(root.join("windows"))?.verify(macos_peer.remote_identity())?
+    );
+    assert!(
+        PeerStore::load(root.join("macos"))?.verify(windows_peer.remote_identity())?
+    );
+
     let send = windows_peer.send_file(&source, |_| {});
     let receive = async {
         let offer = macos_peer.receive_offer().await?;
@@ -87,6 +99,11 @@ async fn three_mock_devices_forward_a_file_over_two_direct_links() -> Result<(),
     assert_eq!(macos_peer.pairing_code(), linux_peer.pairing_code());
     macos_peer.confirm_pairing();
     linux_peer.confirm_pairing();
+
+    let mut macos_trust = PeerStore::load(root.join("macos"))?;
+    let mut linux_trust = PeerStore::load(root.join("linux"))?;
+    macos_trust.pin(linux_peer.remote_identity())?;
+    linux_trust.pin(macos_peer.remote_identity())?;
 
     let send = macos_peer.send_file(&stored_on_macos, |_| {});
     let receive = async {
