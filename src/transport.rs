@@ -14,7 +14,7 @@ use rustls::{
     pki_types::ServerName,
     server::WebPkiClientVerifier,
     version::TLS13,
-    CryptoProvider,
+    crypto::CryptoProvider,
     RootCertStore,
     ServerConfig,
 };
@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::{
     identity::{Identity, IdentityError},
     protocol::{
-        ControlMessage, DeviceId, FileChunk, Handshake, PeerIdentity, ProtocolError,
+        ControlMessage, FileChunk, Handshake, PeerIdentity, ProtocolError,
         ProtocolErrorCode, TransferAccept, TransferCancel, TransferComplete, TransferOffer,
         TransferProgress, TransferReject, TransferRejectReason, PROTOCOL_VERSION,
         CONTROL_FRAME_KIND, FILE_CHUNK_FRAME_KIND, FILE_CHUNK_HEADER_SIZE,
@@ -91,6 +91,8 @@ pub enum TransportError {
     TransferRejected(TransferRejectReason),
     #[error("peer cancelled the transfer")]
     TransferCancelled,
+    #[error("compare the pairing code before sending or accepting files")]
+    PairingNotConfirmed,
     #[error("file changed while it was being sent")]
     FileChanged,
     #[error("file size or BLAKE3 digest did not match the offer")]
@@ -158,6 +160,7 @@ pub struct PeerConnection {
     frames: PeerFrames,
     remote_identity: PeerIdentity,
     pairing_code: String,
+    pairing_confirmed: bool,
 }
 
 impl PeerConnection {
@@ -267,7 +270,19 @@ impl PeerConnection {
         &self.pairing_code
     }
 
-    pub async fn send_control(
+    /// Confirm that the six-digit code matches the code shown by the other device.
+    ///
+    /// Call this only after checking the value with the peer through a separate
+    /// trusted channel or by directly comparing both screens.
+    pub fn confirm_pairing(&mut self) {
+        self.pairing_confirmed = true;
+    }
+
+    pub fn pairing_confirmed(&self) -> bool {
+        self.pairing_confirmed
+    }
+
+    pub(crate) async fn send_control(
         &mut self,
         message: &ControlMessage,
     ) -> Result<(), TransportError> {
@@ -306,6 +321,10 @@ impl PeerConnection {
         &mut self,
         transfer_id: Uuid,
     ) -> Result<(), TransportError> {
+        if !self.pairing_confirmed {
+            return Err(TransportError::PairingNotConfirmed);
+        }
+
         self.send_control(&ControlMessage::TransferAccept(TransferAccept {
             transfer_id,
         }))
@@ -337,6 +356,10 @@ impl PeerConnection {
     where
         F: FnMut(TransferProgress),
     {
+        if !self.pairing_confirmed {
+            return Err(TransportError::PairingNotConfirmed);
+        }
+
         let path = path.as_ref();
         let file_name = path
             .file_name()
@@ -409,29 +432,28 @@ impl PeerConnection {
         }
 
         let mut extra = [0u8; 1];
-        let has_extra = file.read(&mut extra).await? != 0;
         let actual_hash = *hasher.finalize().as_bytes();
-        if has_extra || actual_hash != expected_hash {
-            let _ = self
-                .send_control(&ControlMessage::TransferCancel(TransferCancel {
-                    transfer_id,
-                }))
-                .await;
-            return Err(TransportError::FileChanged);
-        }
 
         match self.receive_frame().await? {
             PeerFrame::Control(ControlMessage::TransferComplete(complete))
                 if complete.transfer_id == transfer_id
                     && complete.bytes_received == file_size
-                    && complete.blake3_hash == expected_hash =>
+                    && complete.blake3_hash == expected_hash
+                    && actual_hash == expected_hash =>
             {
                 Ok(complete)
+            }
+            PeerFrame::Control(ControlMessage::TransferComplete(_)) => {
+                Err(TransportError::FileChanged)
             }
             PeerFrame::Control(ControlMessage::ProtocolError(error))
                 if error.code == ProtocolErrorCode::IntegrityMismatch =>
             {
-                Err(TransportError::IntegrityMismatch)
+                if actual_hash != expected_hash {
+                    Err(TransportError::FileChanged)
+                } else {
+                    Err(TransportError::IntegrityMismatch)
+                }
             }
             _ => Err(TransportError::UnexpectedMessage),
         }
@@ -451,6 +473,10 @@ impl PeerConnection {
     where
         F: FnMut(TransferProgress),
     {
+        if !self.pairing_confirmed {
+            return Err(TransportError::PairingNotConfirmed);
+        }
+
         validate_offer(offer)?;
         let directory = destination_dir.as_ref();
         fs::create_dir_all(directory).await?;
@@ -492,8 +518,16 @@ impl PeerConnection {
             return Err(TransportError::IntegrityMismatch);
         }
 
-        temporary_file.flush().await?;
-        temporary_file.sync_all().await?;
+        if let Err(error) = temporary_file.flush().await {
+            drop(temporary_file);
+            let _ = fs::remove_file(&temporary_path).await;
+            return Err(TransportError::Io(error));
+        }
+        if let Err(error) = temporary_file.sync_all().await {
+            drop(temporary_file);
+            let _ = fs::remove_file(&temporary_path).await;
+            return Err(TransportError::Io(error));
+        }
         drop(temporary_file);
 
         let final_path = match publish_without_overwrite(
@@ -545,21 +579,26 @@ impl PeerConnection {
                 certificate_fingerprint: remote_fingerprint.clone(),
             },
             pairing_code,
+            pairing_confirmed: false,
         };
 
-        connection
-            .send_control(&ControlMessage::Handshake(Handshake {
-                protocol_version: PROTOCOL_VERSION,
-                device_id: identity.device_id(),
-                device_name: identity.device_name().to_owned(),
-                certificate_fingerprint: identity.fingerprint().to_owned(),
-            }))
-            .await?;
+        let remote = timeout(HANDSHAKE_TIMEOUT, async {
+            connection
+                .send_control(&ControlMessage::Handshake(Handshake {
+                    protocol_version: PROTOCOL_VERSION,
+                    device_id: identity.device_id(),
+                    device_name: identity.device_name().to_owned(),
+                    certificate_fingerprint: identity.fingerprint().to_owned(),
+                }))
+                .await?;
 
-        let remote = match connection.receive_frame().await? {
-            PeerFrame::Control(ControlMessage::Handshake(handshake)) => handshake,
-            _ => return Err(TransportError::UnexpectedMessage),
-        };
+            match connection.receive_frame().await? {
+                PeerFrame::Control(ControlMessage::Handshake(handshake)) => Ok(handshake),
+                _ => Err(TransportError::UnexpectedMessage),
+            }
+        })
+        .await
+        .map_err(|_| TransportError::Timeout)??;
 
         if remote.protocol_version != PROTOCOL_VERSION {
             return Err(TransportError::UnsupportedProtocolVersion(
@@ -1042,6 +1081,9 @@ mod tests {
         assert_eq!(client.pairing_code(), server.pairing_code());
         assert_eq!(client.remote_identity().id, server_identity.device_id());
         assert_eq!(server.remote_identity().id, client_identity.device_id());
+
+        client.confirm_pairing();
+        server.confirm_pairing();
 
         let send = client.send_file(&source, |_| {});
         let receive = async {
