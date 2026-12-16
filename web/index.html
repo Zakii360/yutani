@@ -286,8 +286,6 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
         pairings.set(data.request_id,data); renderPairings(); break;
       case "incoming_transfer":
         incoming.set(data.offer.transfer_id,data); renderIncoming(); break;
-      case "outgoing_pairing_request":
-        outgoing.set(data.request_id,data); renderOutgoing(); break;
       case "transfer_progress":
         transfers.set(data.transfer_id,{title:data.file_name,status:"Transferring",transferred:data.transferred,total:data.total});
         renderTransfers(); break;
