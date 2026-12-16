@@ -143,3 +143,12 @@ The WebSocket and upload endpoints check the browser `Origin` against the exact 
 ## Pairing and approvals
 
 An incoming connection first creates a pairing request. Both devices display the session verification code before the sender sends a file offer. The receiving user can block the connection at this step. After the connection is verified, each file still needs its own approval. Accepting a device connection does not automatically accept later file transfers.
+
+
+## Persistent peer trust
+
+The local data directory contains `known_peers.json`. It records a device ID, display name, certificate fingerprint, and first/last-seen timestamps after the user confirms the session verification code. On Unix, the file is created with mode 0600 and the containing directory is set to 0700.
+
+Before an outgoing connection, Yutani checks the discovered device ID and certificate fingerprint against this store. Incoming TLS connections are checked against the same store after the authenticated device handshake. A pinned device ID presenting a different certificate fingerprint is blocked and reported; Yutani does not replace the saved pin automatically. Removing a pin requires the user to edit or remove the local trust entry.
+
+The session comparison code is a four-digit Short Authentication String derived from the TLS 1.3 exporter. It is session-specific and displayed on both devices for first-contact confirmation. The saved certificate pin is what preserves trust across later sessions; the code alone is not a persistent identity.
