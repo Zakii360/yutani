@@ -24,8 +24,8 @@ use crate::{
     discovery::{Discovery, DiscoveryError, DiscoveryEvent},
     identity::Identity,
     protocol::{
-        DeviceId, DeviceInfo, PeerIdentity, TransferOffer, TransferProgress, TransferRejectReason,
-        TransferStatus, YutaniEvent, DEFAULT_TRANSFER_PORT,
+        DeviceId, DeviceInfo, PeerIdentity, TransferOffer, TransferRejectReason, TransferStatus,
+        YutaniEvent,
     },
     transport::{ExpectedPeer, PeerConnection, TransportError},
 };
