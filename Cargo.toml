@@ -37,8 +37,9 @@ tokio-rustls = { version = "~0.26.6", default-features = false, features = ["aws
 rcgen = { version = "~0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls-pki-types = "~1.16.0"
 
-# Streaming integrity
+# Streaming integrity and short pairing phrases
 blake3 = "~1.8.9"
+bip39 = "~3.0.0"
 
 # Local web server and embedded UI
 axum = { version = "~0.8.9", features = ["ws", "multipart"] }

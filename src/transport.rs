@@ -40,15 +40,15 @@ use crate::{
     },
 };
 
-const PREFACE_MAGIC: &[u8; 8] = b"YUTANI\0\x01";
+const PREFACE_MAGIC: &[u8; 8] = b"YUTANI\0\x02";
 const MAX_CERTIFICATE_SIZE: usize = 16 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSFER_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const TRANSFER_COMPLETION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const TRANSFER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
-const EXPORTER_LABEL: &[u8] = b"EXPORTER-yutani-pairing-v1";
-const EXPORTER_CONTEXT: &[u8] = b"Yutani protocol version 1";
+const EXPORTER_LABEL: &[u8] = b"EXPORTER-yutani-pairing-v2";
+const EXPORTER_CONTEXT: &[u8] = b"Yutani protocol version 2";
 const MAX_FILENAME_COLLISIONS: u32 = 10_000;
 
 type BoxedIo = Box<dyn AsyncIo>;
@@ -167,15 +167,16 @@ impl EstablishedTls {
             Self::Client(stream) => stream
                 .get_ref()
                 .1
-                .export_keying_material([0u8; 4], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))?,
+                .export_keying_material([0u8; 16], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))?,
             Self::Server(stream) => stream
                 .get_ref()
                 .1
-                .export_keying_material([0u8; 4], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))?,
+                .export_keying_material([0u8; 16], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))?,
         };
 
-        let value = u32::from_be_bytes(material) % 10_000;
-        Ok(format!("{value:04}"))
+        let phrase = bip39::Mnemonic::from_entropy_in(bip39::Language::English, &material)
+            .map_err(|error| TransportError::Verifier(error.to_string()))?;
+        Ok(phrase.words().take(3).collect::<Vec<_>>().join(" "))
     }
 
     fn into_io(self) -> BoxedIo {
@@ -189,7 +190,7 @@ impl EstablishedTls {
 /// An authenticated direct connection to another Yutani device.
 ///
 /// The SAS is derived from the TLS 1.3 exporter. Both peers receive the same
-/// four-digit value. On first contact, the users must compare it out of band
+/// three-word phrase. On first contact, the users must compare it out of band
 /// before approving a transfer.
 pub struct PeerConnection {
     frames: PeerFrames,
@@ -270,12 +271,12 @@ impl PeerConnection {
         &self.remote_identity
     }
 
-    /// Return the four-digit code that must match on both devices.
+    /// Return the three-word phrase that must match on both devices.
     pub fn pairing_code(&self) -> &str {
         &self.pairing_code
     }
 
-    /// Confirm that the four-digit code matches the code shown by the other device.
+    /// Confirm that the three-word phrase matches the phrase shown by the other device.
     ///
     /// Call this only after checking the value with the peer through a separate
     /// trusted channel or by directly comparing both screens.
@@ -1181,8 +1182,11 @@ mod tests {
         let mut server = server?;
 
         assert_eq!(client.pairing_code(), server.pairing_code());
-        assert_eq!(client.pairing_code().len(), 4);
-        assert!(client.pairing_code().chars().all(|character| character.is_ascii_digit()));
+        assert_eq!(client.pairing_code().split_whitespace().count(), 3);
+        assert!(client
+            .pairing_code()
+            .split_whitespace()
+            .all(|word| word.bytes().all(|byte| byte.is_ascii_lowercase())));
         assert_eq!(client.remote_identity().id, server_identity.device_id());
         assert_eq!(server.remote_identity().id, client_identity.device_id());
 

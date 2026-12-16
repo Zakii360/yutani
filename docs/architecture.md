@@ -62,7 +62,7 @@ Disabling receive mode does not silently cancel files that the recipient already
 
 1. Peers establish TLS 1.3, then exchange `Handshake` control messages in both directions.
 2. Each side verifies that the handshake device identity matches the certificate identity.
-3. The TLS exporter produces a per-session short authentication string (SAS). Both users compare the same six-digit code or four-word phrase. A transfer must not begin until the receiving user approves the request and the first-contact SAS check succeeds.
+3. The TLS exporter produces a per-session three-word short authentication string (SAS). Both users compare the same phrase. A transfer must not begin until the receiving user approves the request and the first-contact SAS check succeeds.
 4. The sender sends `TransferOffer` with a safe display filename, exact byte length, expected BLAKE3 digest, and chunk-size limit.
 5. The receiver presents the offer and SAS. `TransferAccept` is sent only after explicit user approval; otherwise the receiver sends `TransferReject`.
 6. The sender streams ordered `FileChunk` frames. The receiver writes to a temporary file, enforces the declared length and sequence, and updates a BLAKE3 hasher incrementally.
@@ -95,7 +95,7 @@ Advertising and browsing are different operations. **Advertising is always gated
 - After a successful first-contact comparison, the peer certificate fingerprint is pinned locally for subsequent connections.
 - A mismatch aborts the connection. There is no global invalid-certificate bypass and no third-party CA, relay, or key server.
 
-The certificate verification and first-contact pinning implementation must use Rustls APIs and must be reviewed carefully in the identity and transport phases. No custom cipher, key exchange, signature scheme, or cryptographic primitive is introduced.
+Rustls validates both sides of the TLS handshake against the exact certificate exchanged in the bounded preface. The application also verifies the authenticated device ID and certificate fingerprint. No accept-all verifier or custom cryptographic primitive is used.
 
 
 ## Identity storage
@@ -111,11 +111,9 @@ The advertised fingerprint is a BLAKE3 digest of the DER certificate and is labe
 
 A peer connection begins with a small bounded preface exchange that carries each device's existing self-signed certificate. This is not treated as authentication. Each side then configures Rustls to trust only the exact certificate received from the other side and establishes mutual TLS with TLS 1.3 only. The authenticated certificate received inside TLS must byte-match the preface certificate.
 
-If a peer fingerprint is known from discovery or a previous trust decision, it is checked before the TLS handshake. Each side derives the same six-digit comparison code from the TLS exporter. The transport does not allow sending or accepting a file until the local caller explicitly confirms that the code matches on both devices. There is no accept-all certificate verifier.
+If a peer fingerprint is known from discovery or a previous trust decision, it is checked before the TLS handshake. Each side derives the same three-word comparison phrase from 128 bits of TLS exporter material. The phrase carries 33 bits of comparison entropy. Sending or accepting a file is blocked until the user confirms that the phrase matches on both devices. There is no accept-all certificate verifier.
 
-The transport accepts an optional expected fingerprint, but Phase 3 does not yet include the persistent peer-pin database or a pairing screen. Those belong in the shared application state and user interface in Phase 4.
-
-After TLS is established, the peers exchange protocol version, device ID, display name and certificate fingerprint. The fingerprint must match the certificate authenticated by TLS. The comparison code is session-specific; it is not a replacement for saving a peer fingerprint after the user confirms the connection.
+After TLS is established, the peers exchange protocol version, device ID, display name and certificate fingerprint. The fingerprint must match the certificate authenticated by TLS. The phrase is session-specific. After the user confirms first contact, the peer certificate fingerprint is saved in `known_peers.json` and required on subsequent connections.
 
 ## File transfer implementation
 
@@ -123,7 +121,7 @@ The sender hashes the file before creating the offer, then hashes it again while
 
 Incoming data is written to a uniquely named temporary file in the user's selected destination directory. The receiver sanitizes the display filename, verifies the BLAKE3 digest, syncs the file, and publishes it without overwriting an existing file. Name collisions use a numbered suffix. A completion acknowledgement is sent only after verification and publication.
 
-The transport API exposes the offer, approval/rejection, progress, send, and receive operations. The CLI and Web UI will call these same methods in Phase 4.
+The transport API exposes the offer, approval/rejection, progress, send, and receive operations. The CLI and Web UI call these same methods.
 
 
 ## Running Yutani
@@ -151,4 +149,4 @@ The local data directory contains `known_peers.json`. It records a device ID, di
 
 Before an outgoing connection, Yutani checks the discovered device ID and certificate fingerprint against this store. Incoming TLS connections are checked against the same store after the authenticated device handshake. A pinned device ID presenting a different certificate fingerprint is blocked and reported; Yutani does not replace the saved pin automatically. Removing a pin requires the user to edit or remove the local trust entry.
 
-The session comparison code is a four-digit Short Authentication String derived from the TLS 1.3 exporter. It is session-specific and displayed on both devices for first-contact confirmation. Incoming handshakes are rate-limited to five attempts per source IP in a ten-minute window to make repeated short-code guessing impractical. The saved certificate pin is what preserves trust across later sessions; the code alone is not a persistent identity.
+The session comparison phrase contains three English words derived from the TLS 1.3 exporter. The first three words encode 33 bits of the exporter output, giving a random false-match chance of 1 in 2^33 when users compare both screens. Incoming handshakes are rate-limited to five attempts per source IP in a ten-minute window. The saved certificate pin preserves trust across later sessions; the phrase alone is not a persistent identity.

@@ -28,7 +28,7 @@ use uuid::Uuid;
 pub type DeviceId = Uuid;
 pub type TransferId = Uuid;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const DEFAULT_WEB_PORT: u16 = 7700;
 pub const DEFAULT_TRANSFER_PORT: u16 = 7701;
 

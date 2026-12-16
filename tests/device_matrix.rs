@@ -4,7 +4,7 @@
 //! platform labels are test fixtures; CI runs the same test on Linux, macOS,
 //! and Windows to catch platform-specific filesystem and networking issues.
 
-use std::{error::Error, fs, path::Path, path::PathBuf};
+use std::{error::Error, fs, path::Path};
 
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -65,7 +65,7 @@ async fn three_mock_devices_forward_a_file_over_two_direct_links() -> Result<(),
     assert_eq!(windows_peer.remote_identity().id, macos.device_id());
     assert_eq!(macos_peer.remote_identity().id, windows.device_id());
     assert_eq!(windows_peer.pairing_code(), macos_peer.pairing_code());
-    assert_eq!(windows_peer.pairing_code().len(), 4);
+    assert_eq!(windows_peer.pairing_code().split_whitespace().count(), 3);
 
     windows_peer.confirm_pairing();
     macos_peer.confirm_pairing();

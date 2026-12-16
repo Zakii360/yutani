@@ -302,7 +302,28 @@ fn data_directory() -> Result<PathBuf> {
         Ok(base.join("Yutani"))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow!("HOME is not set"))?;
+        Ok(home
+            .join("Library")
+            .join("Application Support")
+            .join("Yutani"))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join(".config")))
+            .ok_or_else(|| anyhow!("XDG_CONFIG_HOME or HOME is not set"))?;
+        Ok(base.join("yutani"))
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
