@@ -211,11 +211,6 @@ pub enum YutaniEvent {
         peer: PeerIdentity,
         sas: String,
     },
-    IncomingPairingRequest {
-        request_id: Uuid,
-        peer: PeerIdentity,
-        sas: String,
-    },
     IncomingTransfer {
         peer: PeerIdentity,
         sas: String,
