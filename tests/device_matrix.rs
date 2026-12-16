@@ -158,3 +158,36 @@ async fn a_spoofed_discovery_certificate_is_rejected() -> Result<(), Box<dyn Err
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_tls_terminating_mitm_gets_different_pairing_phrases() -> Result<(), Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("yutani-split-session-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root)?;
+
+    let sender = device(&root, "sender", "Office laptop")?;
+    let impostor = device(&root, "impostor", "Office laptop")?;
+    let recipient = device(&root, "recipient", "Office laptop")?;
+
+    // The impostor terminates TLS from the sender, then opens a second TLS
+    // session to the recipient using the same device identity.
+    let (sender_view, impostor_sender_side) = connect_pair(&sender, &impostor).await?;
+    let (impostor_recipient_side, recipient_view) = connect_pair(&impostor, &recipient).await?;
+
+    assert_eq!(
+        sender_view.remote_identity().id,
+        recipient_view.remote_identity().id
+    );
+    assert_eq!(
+        sender_view.remote_identity().name,
+        recipient_view.remote_identity().name
+    );
+    assert_ne!(
+        sender_view.pairing_code(),
+        recipient_view.pairing_code(),
+        "independent TLS sessions must not produce the same pairing phrase"
+    );
+
+    drop((sender_view, impostor_sender_side, impostor_recipient_side, recipient_view));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
