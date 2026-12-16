@@ -124,3 +124,22 @@ The sender hashes the file before creating the offer, then hashes it again while
 Incoming data is written to a uniquely named temporary file in the user's selected destination directory. The receiver sanitizes the display filename, verifies the BLAKE3 digest, syncs the file, and publishes it without overwriting an existing file. Name collisions use a numbered suffix. A completion acknowledgement is sent only after verification and publication.
 
 The transport API exposes the offer, approval/rejection, progress, send, and receive operations. The CLI and Web UI will call these same methods in Phase 4.
+
+
+## Running Yutani
+
+The CLI has four commands:
+
+- `yutani serve` starts the dashboard on `127.0.0.1:7700`.
+- `yutani serve --receive` starts the dashboard and enables receiving.
+- `yutani discover` passively lists nearby Yutani receivers.
+- `yutani send <FILE_PATH> --to <DEVICE_NAME_OR_IP>` starts a direct transfer.
+- `yutani receive --dir ./downloads` receives files from the terminal without starting the dashboard.
+
+The dashboard is served from the binary and is bound to loopback only. Browsers on other devices cannot connect to the dashboard listener. Its upload route accepts a file from the local browser, stores it in a temporary local directory, and sends it directly to the selected peer over the TLS transport. Temporary uploads are removed after completion, rejection, or request expiry.
+
+The WebSocket and upload endpoints check the browser `Origin` against the exact loopback origin used to open the dashboard. This prevents unrelated websites from issuing local dashboard commands from a visitor's browser.
+
+## Pairing and approvals
+
+An incoming connection first creates a pairing request. Both devices display the session verification code before the sender sends a file offer. The receiving user can block the connection at this step. After the connection is verified, each file still needs its own approval. Accepting a device connection does not automatically accept later file transfers.
