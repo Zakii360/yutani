@@ -215,6 +215,13 @@ pub enum YutaniEvent {
         transfer_id: TransferId,
         status: TransferStatus,
     },
+    OutgoingPairingRequest {
+        request_id: Uuid,
+        peer: PeerIdentity,
+        sas: String,
+        file_name: String,
+        file_size: u64,
+    },
     TransferProgress(TransferProgress),
     TransferFinished {
         transfer_id: TransferId,
@@ -243,5 +250,9 @@ pub enum UiCommand {
     },
     CancelTransfer {
         transfer_id: TransferId,
+    },
+    ConfirmOutgoing {
+        request_id: Uuid,
+        approved: bool,
     },
 }
