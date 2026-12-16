@@ -206,6 +206,11 @@ pub enum YutaniEvent {
     ReceiveModeChanged {
         enabled: bool,
     },
+    IncomingPairingRequest {
+        request_id: Uuid,
+        peer: PeerIdentity,
+        sas: String,
+    },
     IncomingTransfer {
         peer: PeerIdentity,
         sas: String,
@@ -252,6 +257,10 @@ pub enum UiCommand {
         transfer_id: TransferId,
     },
     ConfirmOutgoing {
+        request_id: Uuid,
+        approved: bool,
+    },
+    ConfirmIncomingPeer {
         request_id: Uuid,
         approved: bool,
     },
