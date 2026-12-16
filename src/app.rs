@@ -80,6 +80,8 @@ struct PendingPeer {
 struct PendingIncoming {
     connection: PeerConnection,
     offer: TransferOffer,
+    peer: PeerIdentity,
+    sas: String,
 }
 
 struct PendingOutgoing {
@@ -162,6 +164,28 @@ impl App {
         let mut devices = self.peers.read().await.values().cloned().collect::<Vec<_>>();
         devices.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
         devices
+    }
+
+    pub async fn pending_events(&self) -> Vec<YutaniEvent> {
+        let mut events = Vec::new();
+
+        for (request_id, pending) in self.pending_peers.lock().await.iter() {
+            events.push(YutaniEvent::IncomingPairingRequest {
+                request_id: *request_id,
+                peer: pending.peer.clone(),
+                sas: pending.sas.clone(),
+            });
+        }
+
+        for pending in self.pending_incoming.lock().await.values() {
+            events.push(YutaniEvent::IncomingTransfer {
+                peer: pending.peer.clone(),
+                sas: pending.sas.clone(),
+                offer: pending.offer.clone(),
+            });
+        }
+
+        events
     }
 
     pub async fn start_discovery(self: &Arc<Self>) -> Result<(), AppError> {
@@ -255,6 +279,7 @@ impl App {
 
         ready_rx.await.map_err(|_| AppError::ListenerFailed)?;
 
+        self.receive_enabled.store(true, Ordering::Release);
         let advertise_result = self
             .discovery
             .lock()
@@ -262,12 +287,11 @@ impl App {
             .advertise(&self.identity, actual_port, true);
 
         if let Err(error) = advertise_result {
+            self.receive_enabled.store(false, Ordering::Release);
             let _ = stop.send(true);
             let _ = task.await;
             return Err(AppError::Discovery(error));
         }
-
-        self.receive_enabled.store(true, Ordering::Release);
         *slot = Some(ReceiveTask { stop, task });
         let _ = self.events.send(YutaniEvent::ReceiveModeChanged { enabled: true });
         Ok(())
@@ -611,6 +635,8 @@ impl App {
             PendingIncoming {
                 connection: pending.connection,
                 offer: offer.clone(),
+                peer: peer.clone(),
+                sas: sas.clone(),
             },
         );
 
