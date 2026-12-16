@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Yutani</title>
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#202124;background:#f6f7f8;font-synthesis:none;text-rendering:optimizeLegibility}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh}
+header{height:58px;background:#fff;border-bottom:1px solid #e2e5e8;display:flex;align-items:center;padding:0 26px;gap:12px}
+.brand{font-size:17px;font-weight:650;letter-spacing:-.3px}
+.connection{margin-left:auto;font-size:12px;color:#687078;display:flex;align-items:center;gap:7px}
+.dot{width:7px;height:7px;border-radius:50%;background:#a3aab1}
+.dot.online{background:#27865b}
+main{width:min(1040px,calc(100% - 40px));margin:34px auto 64px}
+h1{font-size:22px;letter-spacing:-.45px;font-weight:650;margin:0 0 6px}
+.subtitle{font-size:13px;color:#687078;margin:0 0 28px}
+section{background:#fff;border:1px solid #e0e4e7;border-radius:8px;margin:0 0 16px}
+.section-head{min-height:52px;padding:0 18px;border-bottom:1px solid #edf0f2;display:flex;align-items:center;justify-content:space-between;gap:14px}
+h2{font-size:14px;font-weight:620;margin:0}
+.section-body{padding:0 18px}
+.row{min-height:64px;border-bottom:1px solid #edf0f2;display:flex;align-items:center;gap:16px}
+.row:last-child{border-bottom:0}
+.details{min-width:0;flex:1}
+.name{font-size:13px;font-weight:590;overflow-wrap:anywhere}
+.meta{font-size:12px;color:#747c83;margin-top:4px;overflow-wrap:anywhere}
+button,.file-button{font:inherit;font-size:12px;border:1px solid #cbd1d6;background:#fff;color:#262b30;border-radius:5px;padding:7px 11px;cursor:pointer;white-space:nowrap}
+button:hover,.file-button:hover{background:#f4f6f7}
+button.primary{background:#242a30;border-color:#242a30;color:#fff}
+button.primary:hover{background:#3c444c}
+button:disabled{opacity:.5;cursor:not-allowed}
+input[type=file]{display:none}
+.empty{font-size:13px;color:#778087;padding:18px 0}
+.status{font-size:12px;color:#737b82}
+.inline{display:flex;gap:8px;align-items:center}
+.toggle{display:flex;align-items:center;gap:9px}
+.toggle input{accent-color:#252b31;width:15px;height:15px}
+#receiving{font-size:12px;color:#687078}
+.transfer-row{padding:13px 0}
+.code{font:600 20px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:3px;margin:9px 0}
+.actions{display:flex;gap:8px;margin-top:10px}
+.progress{height:4px;background:#edf0f2;border-radius:8px;overflow:hidden;margin-top:8px}
+.progress span{display:block;height:100%;width:0;background:#4c5964}
+footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
+@media(max-width:620px){header{padding:0 16px}main{width:calc(100% - 24px);margin-top:24px}.section-head{padding:0 13px}.section-body{padding:0 13px}.row{gap:9px}.meta{line-height:1.45}.row>.inline{flex-direction:column;align-items:flex-end}}
+@media(prefers-color-scheme:dark){:root{color:#e4e7e9;background:#17191b}header,section{background:#202326;border-color:#34393e}.section-head,.row{border-color:#34393e}button,.file-button{background:#252a2e;color:#e4e7e9;border-color:#4a5157}button:hover,.file-button:hover{background:#30363b}button.primary{background:#e1e5e8;color:#202326;border-color:#e1e5e8}.dot{background:#727b82}.dot.online{background:#54b783}.progress{background:#34393e}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Yutani</div>
+  <div class="connection"><span id="dot" class="dot"></span><span id="connection">Connecting</span></div>
+</header>
+<main>
+  <h1>File transfer</h1>
+  <p class="subtitle">Devices on your local network</p>
+
+  <section>
+    <div class="section-head">
+      <h2>Receiving</h2>
+      <label class="toggle"><input id="receive-toggle" type="checkbox"><span id="receiving">Off</span></label>
+    </div>
+    <div class="section-body">
+      <div class="meta">This device appears to other Yutani devices only while receiving is enabled.</div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head"><h2>Devices</h2><span class="status" id="device-count">0 found</span></div>
+    <div class="section-body" id="devices"><div class="empty">Looking for devices on this network…</div></div>
+  </section>
+
+  <section>
+    <div class="section-head"><h2>Incoming requests</h2></div>
+    <div class="section-body" id="incoming"><div class="empty">No incoming requests.</div></div>
+  </section>
+
+  <section>
+    <div class="section-head"><h2>Outgoing requests</h2></div>
+    <div class="section-body" id="outgoing"><div class="empty">No outgoing requests.</div></div>
+  </section>
+
+  <section>
+    <div class="section-head"><h2>Transfers</h2></div>
+    <div class="section-body" id="transfers"><div class="empty">No transfers yet.</div></div>
+  </section>
+  <footer>Transfers go directly between devices on your network.</footer>
+</main>
+<script>
+(() => {
+  const devices = new Map();
+  const incoming = new Map();
+  const outgoing = new Map();
+  const transfers = new Map();
+  const $ = id => document.getElementById(id);
+  let socket;
+
+  function send(command){
+    if(socket && socket.readyState === WebSocket.OPEN){
+      socket.send(JSON.stringify(command));
+    }
+  }
+
+  function connect(){
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    socket = new WebSocket(scheme + "//" + location.host + "/ws");
+    socket.addEventListener("open", () => {
+      $("dot").classList.add("online");
+      $("connection").textContent = "Connected";
+    });
+    socket.addEventListener("close", () => {
+      $("dot").classList.remove("online");
+      $("connection").textContent = "Disconnected";
+      setTimeout(connect, 1800);
+    });
+    socket.addEventListener("message", event => {
+      let message;
+      try{ message = JSON.parse(event.data); }catch{ return; }
+      handleEvent(message);
+    });
+  }
+
+  function element(tag, className, text){
+    const node = document.createElement(tag);
+    if(className) node.className = className;
+    if(text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(text, action, primary=false){
+    const node = element("button", primary ? "primary" : "", text);
+    node.addEventListener("click", action);
+    return node;
+  }
+
+  function fileSize(size){
+    if(size < 1024) return size + " B";
+    const units = ["KB","MB","GB","TB"];
+    let value = size / 1024, index = 0;
+    while(value >= 1024 && index < units.length - 1){ value /= 1024; index++; }
+    return value.toFixed(value >= 10 ? 0 : 1) + " " + units[index];
+  }
+
+  function renderDevices(){
+    const root = $("devices");
+    root.replaceChildren();
+    $("device-count").textContent = devices.size + (devices.size === 1 ? " found" : " found");
+    if(!devices.size){ root.append(element("div","empty","No receivers found yet.")); return; }
+
+    for(const device of devices.values()){
+      const row = element("div","row");
+      const details = element("div","details");
+      details.append(element("div","name",device.name));
+      details.append(element("div","meta",device.addresses.join(", ") + ":" + device.port));
+      const input = element("input");
+      input.type = "file";
+      input.addEventListener("change", async () => {
+        if(!input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const data = new FormData();
+        data.append("file",file,file.name);
+        const sendButton = row.querySelector("button");
+        if(sendButton){ sendButton.disabled = true; sendButton.textContent = "Sending…"; }
+        try{
+          const response = await fetch("/api/send/" + encodeURIComponent(device.id),{method:"POST",body:data});
+          const result = await response.json();
+          if(!response.ok) throw new Error(result.error || "Could not start transfer");
+          outgoing.set(result.request_id,result);
+          renderOutgoing();
+        }catch(error){
+          alert(error.message);
+          if(sendButton){ sendButton.disabled = false; sendButton.textContent = "Choose file"; }
+        }
+      });
+      const label = element("label","file-button","Choose file");
+      label.append(input);
+      row.append(details,label);
+      root.append(row);
+    }
+  }
+
+  function renderIncoming(){
+    const root = $("incoming");
+    root.replaceChildren();
+    if(!incoming.size){ root.append(element("div","empty","No incoming requests.")); return; }
+    for(const [id,request] of incoming){
+      const row = element("div","transfer-row");
+      row.append(element("div","name",request.peer.name + " wants to send " + request.offer.file_name));
+      row.append(element("div","meta",fileSize(request.offer.file_size) + " · Compare this code on both devices"));
+      row.append(element("div","code",request.sas));
+      const actions = element("div","actions");
+      actions.append(button("Decline",() => {
+        send({type:"reject_transfer",payload:{transfer_id:id}});
+        incoming.delete(id); renderIncoming();
+      }));
+      actions.append(button("Code matches, accept",() => {
+        send({type:"accept_transfer",payload:{transfer_id:id}});
+        incoming.delete(id); renderIncoming();
+      },true));
+      row.append(actions);
+      root.append(row);
+    }
+  }
+
+  function renderOutgoing(){
+    const root = $("outgoing");
+    root.replaceChildren();
+    if(!outgoing.size){ root.append(element("div","empty","No outgoing requests.")); return; }
+    for(const [id,request] of outgoing){
+      const row = element("div","transfer-row");
+      row.append(element("div","name","Send " + request.file_name + " to " + request.peer.name));
+      row.append(element("div","meta",fileSize(request.file_size) + " · Compare this code on both devices"));
+      row.append(element("div","code",request.sas));
+      const actions = element("div","actions");
+      actions.append(button("Cancel",() => {
+        send({type:"confirm_outgoing",payload:{request_id:id,approved:false}});
+        outgoing.delete(id); renderOutgoing();
+      }));
+      actions.append(button("Code matches, send",() => {
+        send({type:"confirm_outgoing",payload:{request_id:id,approved:true}});
+        outgoing.delete(id); renderOutgoing();
+      },true));
+      row.append(actions);
+      root.append(row);
+    }
+  }
+
+  function renderTransfers(){
+    const root = $("transfers");
+    root.replaceChildren();
+    if(!transfers.size){ root.append(element("div","empty","No transfers yet.")); return; }
+    for(const item of transfers.values()){
+      const row = element("div","transfer-row");
+      row.append(element("div","name",item.title));
+      row.append(element("div","meta",item.status));
+      if(item.total){
+        const progress = element("div","progress");
+        const bar = element("span");
+        bar.style.width = Math.min(100,item.transferred / item.total * 100) + "%";
+        progress.append(bar); row.append(progress);
+      }
+      root.append(row);
+    }
+  }
+
+  function handleEvent(event){
+    const data = event.payload || {};
+    switch(event.type){
+      case "device_discovered": devices.set(data.id,data); renderDevices(); break;
+      case "device_lost": devices.delete(data); renderDevices(); break;
+      case "receive_mode_changed":
+        $("receive-toggle").checked = !!data.enabled;
+        $("receiving").textContent = data.enabled ? "On" : "Off";
+        break;
+      case "incoming_transfer":
+        incoming.set(data.offer.transfer_id,data); renderIncoming(); break;
+      case "outgoing_pairing_request":
+        outgoing.set(data.request_id,data); renderOutgoing(); break;
+      case "transfer_progress":
+        transfers.set(data.transfer_id,{title:data.file_name,status:"Transferring",transferred:data.transferred,total:data.total});
+        renderTransfers(); break;
+      case "transfer_finished":
+        transfers.set(data.transfer_id,{title:data.file_name,status:"Completed · " + data.destination});
+        renderTransfers(); break;
+      case "transfer_failed":
+        transfers.set(data.transfer_id,{title:"Transfer failed",status:data.reason});
+        renderTransfers(); break;
+      case "transfer_status_changed":
+        transfers.set(data.transfer_id,{title:"Transfer " + data.transfer_id,status:data.status});
+        renderTransfers(); break;
+      case "error":
+        alert(data.message || "Yutani error");
+        break;
+    }
+  }
+
+  $("receive-toggle").addEventListener("change",event => {
+    send({type:"set_receive_mode",payload:{enabled:event.target.checked}});
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>
