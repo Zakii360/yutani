@@ -164,7 +164,10 @@ impl Identity {
         if stored.version != IDENTITY_VERSION {
             return Err(IdentityError::UnsupportedVersion(stored.version));
         }
-        if !valid_device_name(&stored.device_name) || stored.certificate_der.is_empty() {
+        if stored.device_id.is_nil()
+            || !valid_device_name(&stored.device_name)
+            || stored.certificate_der.is_empty()
+        {
             return Err(IdentityError::InvalidIdentityFile);
         }
 
