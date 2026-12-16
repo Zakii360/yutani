@@ -134,6 +134,10 @@ impl Identity {
         CertificateDer::from(self.certificate_der.clone())
     }
 
+    pub(crate) fn private_key_der(&self) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_pair.serialize_der()))
+    }
+
     /// Build a Rustls certified key using the chosen crypto provider.
     ///
     /// Rustls checks that the private key matches the public key in the
@@ -142,7 +146,7 @@ impl Identity {
         &self,
         provider: &CryptoProvider,
     ) -> Result<CertifiedKey, IdentityError> {
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_pair.serialize_der()));
+        let key = self.private_key_der();
         Ok(CertifiedKey::from_der(
             vec![self.certificate()],
             key,
