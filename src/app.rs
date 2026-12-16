@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::{
     discovery::{Discovery, DiscoveryError, DiscoveryEvent},
     identity::Identity,
+    peer_store::{PeerStore, PeerStoreError, TrustedPeer},
     protocol::{
         DeviceId, DeviceInfo, PeerIdentity, TransferOffer, TransferRejectReason, TransferStatus,
         YutaniEvent,
@@ -37,6 +38,8 @@ const EVENT_CAPACITY: usize = 256;
 pub enum AppError {
     #[error("discovery failed: {0}")]
     Discovery(#[from] DiscoveryError),
+    #[error("peer trust failed: {0}")]
+    Trust(#[from] PeerStoreError),
     #[error("peer transport failed: {0}")]
     Transport(#[from] TransportError),
     #[error("file system operation failed: {0}")]
@@ -106,6 +109,7 @@ pub struct OutgoingRequestInfo {
 pub struct App {
     identity: Arc<Identity>,
     data_dir: PathBuf,
+    peer_store: Mutex<PeerStore>,
     downloads_dir: PathBuf,
     discovery: Mutex<Discovery>,
     peers: RwLock<HashMap<DeviceId, DeviceInfo>>,
@@ -125,12 +129,15 @@ impl App {
         downloads_dir: impl Into<PathBuf>,
     ) -> Result<Arc<Self>, AppError> {
         let identity = Arc::new(identity);
+        let data_dir = data_dir.into();
+        let peer_store = PeerStore::load(&data_dir)?;
         let discovery = Discovery::new(identity.device_id())?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
 
         Ok(Arc::new(Self {
             identity,
-            data_dir: data_dir.into(),
+            data_dir,
+            peer_store: Mutex::new(peer_store),
             downloads_dir: downloads_dir.into(),
             discovery: Mutex::new(discovery),
             peers: RwLock::new(HashMap::new()),
@@ -158,6 +165,15 @@ impl App {
 
     pub fn is_receiving(&self) -> bool {
         self.receive_enabled.load(Ordering::Acquire)
+    }
+
+    pub async fn trusted_peers(&self) -> Vec<TrustedPeer> {
+        self.peer_store
+            .lock()
+            .await
+            .peers()
+            .cloned()
+            .collect()
     }
 
     pub async fn devices(&self) -> Vec<DeviceInfo> {
@@ -359,6 +375,13 @@ impl App {
             .cloned()
             .ok_or(AppError::DeviceNotFound)?;
 
+        let advertised_identity = PeerIdentity {
+            id: device.id,
+            name: device.name.clone(),
+            certificate_fingerprint: device.fingerprint.clone(),
+        };
+        self.peer_store.lock().await.verify(&advertised_identity)?;
+
         let address = device
             .addresses
             .iter()
@@ -373,6 +396,7 @@ impl App {
 
         let request_id = Uuid::new_v4();
         let peer = connection.remote_identity().clone();
+        self.peer_store.lock().await.verify(&peer)?;
         let sas = connection.pairing_code().to_owned();
         let request = OutgoingRequestInfo {
             request_id,
@@ -445,6 +469,18 @@ impl App {
             return Ok(());
         }
 
+        if let Err(error) = self
+            .peer_store
+            .lock()
+            .await
+            .pin(pending.connection.remote_identity())
+        {
+            if let Some(directory) = pending.cleanup_dir {
+                let _ = tokio::fs::remove_dir_all(directory).await;
+            }
+            return Err(AppError::Trust(error));
+        }
+
         pending.connection.confirm_pairing();
         let app = Arc::clone(self);
 
@@ -491,6 +527,7 @@ impl App {
             return Ok(());
         }
 
+        self.peer_store.lock().await.pin(&pending.peer)?;
         pending.connection.confirm_pairing();
         let app = Arc::clone(self);
         tokio::spawn(async move {
@@ -586,8 +623,24 @@ impl App {
             return;
         }
 
-        let request_id = Uuid::new_v4();
         let peer = connection.remote_identity().clone();
+        if let Err(error) = self.peer_store.lock().await.verify(&peer) {
+            if let PeerStoreError::KeyChanged {
+                expected,
+                presented,
+                ..
+            } = error
+            {
+                let _ = self.events.send(YutaniEvent::PeerKeyChanged {
+                    peer,
+                    expected_fingerprint: expected,
+                    actual_fingerprint: presented,
+                });
+            }
+            return;
+        }
+
+        let request_id = Uuid::new_v4();
         let sas = connection.pairing_code().to_owned();
 
         self.pending_peers.lock().await.insert(
