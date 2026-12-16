@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::{
     identity::{Identity, IdentityError},
     protocol::{
-        ControlMessage, FileChunk, Handshake, PeerIdentity, ProtocolError,
+        ControlMessage, DeviceInfo, FileChunk, Handshake, PeerIdentity, ProtocolError,
         ProtocolErrorCode, TransferAccept, TransferCancel, TransferComplete, TransferOffer,
         TransferProgress, TransferReject, TransferRejectReason, PROTOCOL_VERSION,
         CONTROL_FRAME_KIND, FILE_CHUNK_FRAME_KIND, FILE_CHUNK_HEADER_SIZE,
@@ -109,6 +109,31 @@ pub enum PeerFrame {
     FileChunk(FileChunk),
 }
 
+/// Expected remote identity from discovery or a previously confirmed pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedPeer {
+    pub id: DeviceId,
+    pub certificate_fingerprint: String,
+}
+
+impl From<&DeviceInfo> for ExpectedPeer {
+    fn from(device: &DeviceInfo) -> Self {
+        Self {
+            id: device.id,
+            certificate_fingerprint: device.fingerprint.clone(),
+        }
+    }
+}
+
+impl From<&PeerIdentity> for ExpectedPeer {
+    fn from(peer: &PeerIdentity) -> Self {
+        Self {
+            id: peer.id,
+            certificate_fingerprint: peer.certificate_fingerprint.clone(),
+        }
+    }
+}
+
 enum EstablishedTls {
     Client(tokio_rustls::client::TlsStream<TcpStream>),
     Server(tokio_rustls::server::TlsStream<TcpStream>),
@@ -171,8 +196,9 @@ impl PeerConnection {
     pub async fn connect(
         address: SocketAddr,
         identity: &Identity,
-        expected_fingerprint: Option<&str>,
+        expected_peer: Option<&ExpectedPeer>,
     ) -> Result<Self, TransportError> {
+        let expected_peer = expected_peer.cloned();
         let mut socket = timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
             .await
             .map_err(|_| TransportError::Timeout)??;
@@ -181,7 +207,7 @@ impl PeerConnection {
         let (peer_certificate, tls) = timeout(HANDSHAKE_TIMEOUT, async {
             write_preface(&mut socket, identity.certificate_der()).await?;
             let peer_certificate = read_preface(&mut socket).await?;
-            verify_expected_fingerprint(&peer_certificate, expected_fingerprint)?;
+            verify_expected_fingerprint(&peer_certificate, expected_peer.as_ref())?;
 
             let config = client_config(identity, &peer_certificate)?;
 
@@ -196,7 +222,7 @@ impl PeerConnection {
         .await
         .map_err(|_| TransportError::Timeout)??;
 
-        Self::finish_handshake(identity, peer_certificate, tls).await
+        Self::finish_handshake(identity, peer_certificate, tls, expected_peer).await
     }
 
     /// Complete a peer connection for an already accepted TCP socket.
@@ -207,13 +233,14 @@ impl PeerConnection {
     pub async fn accept(
         mut socket: TcpStream,
         identity: &Identity,
-        expected_fingerprint: Option<&str>,
+        expected_peer: Option<&ExpectedPeer>,
     ) -> Result<Self, TransportError> {
+        let expected_peer = expected_peer.cloned();
         socket.set_nodelay(true)?;
 
         let (peer_certificate, tls) = timeout(HANDSHAKE_TIMEOUT, async {
             let peer_certificate = read_preface(&mut socket).await?;
-            verify_expected_fingerprint(&peer_certificate, expected_fingerprint)?;
+            verify_expected_fingerprint(&peer_certificate, expected_peer.as_ref())?;
             write_preface(&mut socket, identity.certificate_der()).await?;
 
             let config = server_config(identity, &peer_certificate)?;
@@ -227,7 +254,7 @@ impl PeerConnection {
         .await
         .map_err(|_| TransportError::Timeout)??;
 
-        Self::finish_handshake(identity, peer_certificate, tls).await
+        Self::finish_handshake(identity, peer_certificate, tls, expected_peer).await
     }
 
     pub fn remote_identity(&self) -> &PeerIdentity {
@@ -526,6 +553,7 @@ impl PeerConnection {
         identity: &Identity,
         preflight_certificate: Vec<u8>,
         tls: EstablishedTls,
+        expected_peer: Option<ExpectedPeer>,
     ) -> Result<Self, TransportError> {
         let tls_certificate = tls.peer_certificate()?;
         if tls_certificate != preflight_certificate {
@@ -579,6 +607,12 @@ impl PeerConnection {
             || remote.certificate_fingerprint != remote_fingerprint
         {
             return Err(TransportError::InvalidPeerIdentity);
+        }
+        if expected_peer.as_ref().is_some_and(|expected| {
+            expected.id != remote.device_id
+                || expected.certificate_fingerprint != remote_fingerprint
+        }) {
+            return Err(TransportError::FingerprintMismatch);
         }
 
         connection.remote_identity = PeerIdentity {
@@ -663,10 +697,10 @@ fn server_config(
 
 fn verify_expected_fingerprint(
     peer_certificate: &[u8],
-    expected_fingerprint: Option<&str>,
+    expected_peer: Option<&ExpectedPeer>,
 ) -> Result<(), TransportError> {
-    if let Some(expected) = expected_fingerprint {
-        if certificate_fingerprint(peer_certificate) != expected {
+    if let Some(expected) = expected_peer {
+        if certificate_fingerprint(peer_certificate) != expected.certificate_fingerprint {
             return Err(TransportError::FingerprintMismatch);
         }
     }
@@ -1022,7 +1056,10 @@ mod tests {
 
         let client_identity = Identity::load_or_create(client_dir.join("identity"), "Client")?;
         let server_identity = Identity::load_or_create(server_dir.join("identity"), "Server")?;
-        let server_fingerprint = server_identity.fingerprint().to_owned();
+        let expected_server = ExpectedPeer {
+            id: server_identity.device_id(),
+            certificate_fingerprint: server_identity.fingerprint().to_owned(),
+        };
 
         let source = source_dir.join("sample.bin");
         let content = vec![0x5au8; MAX_FILE_CHUNK_SIZE + 317];
@@ -1038,7 +1075,7 @@ mod tests {
         let client = PeerConnection::connect(
             address,
             &client_identity,
-            Some(&server_fingerprint),
+            Some(&expected_server),
         );
 
         let (client, server) = tokio::join!(client, server);
