@@ -41,7 +41,7 @@ rustls-pki-types = "~1.16.0"
 blake3 = "~1.8.9"
 
 # Local web server and embedded UI
-axum = { version = "~0.8.9", features = ["ws"] }
+axum = { version = "~0.8.9", features = ["ws", "multipart"] }
 rust-embed = "~8.13.0"
 
 # Protocol serialization
