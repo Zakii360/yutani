@@ -174,8 +174,8 @@ impl EstablishedTls {
                 .export_keying_material([0u8; 4], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))?,
         };
 
-        let value = u32::from_be_bytes(material) % 1_000_000;
-        Ok(format!("{value:06}"))
+        let value = u32::from_be_bytes(material) % 10_000;
+        Ok(format!("{value:04}"))
     }
 
     fn into_io(self) -> BoxedIo {
@@ -270,12 +270,12 @@ impl PeerConnection {
         &self.remote_identity
     }
 
-    /// Return the six-digit code that must match on both devices.
+    /// Return the four-digit code that must match on both devices.
     pub fn pairing_code(&self) -> &str {
         &self.pairing_code
     }
 
-    /// Confirm that the six-digit code matches the code shown by the other device.
+    /// Confirm that the four-digit code matches the code shown by the other device.
     ///
     /// Call this only after checking the value with the peer through a separate
     /// trusted channel or by directly comparing both screens.
@@ -1181,6 +1181,8 @@ mod tests {
         let mut server = server?;
 
         assert_eq!(client.pairing_code(), server.pairing_code());
+        assert_eq!(client.pairing_code().len(), 4);
+        assert!(client.pairing_code().chars().all(|character| character.is_ascii_digit()));
         assert_eq!(client.remote_identity().id, server_identity.device_id());
         assert_eq!(server.remote_identity().id, client_identity.device_id());
 
