@@ -44,6 +44,9 @@ const PREFACE_MAGIC: &[u8; 8] = b"YUTANI\0\x01";
 const MAX_CERTIFICATE_SIZE: usize = 16 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const TRANSFER_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+const TRANSFER_COMPLETION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const TRANSFER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
 const EXPORTER_LABEL: &[u8] = b"EXPORTER-yutani-pairing-v1";
 const EXPORTER_CONTEXT: &[u8] = b"Yutani protocol version 1";
 const MAX_FILENAME_COLLISIONS: u32 = 10_000;
@@ -382,7 +385,10 @@ impl PeerConnection {
         self.send_control(&ControlMessage::TransferOffer(offer.clone()))
             .await?;
 
-        match self.receive_frame().await? {
+        match timeout(TRANSFER_APPROVAL_TIMEOUT, self.receive_frame())
+            .await
+            .map_err(|_| TransportError::Timeout)??
+        {
             PeerFrame::Control(ControlMessage::TransferAccept(accept))
                 if accept.transfer_id == transfer_id => {}
             PeerFrame::Control(ControlMessage::TransferReject(reject))
@@ -441,7 +447,10 @@ impl PeerConnection {
 
         let actual_hash = *hasher.finalize().as_bytes();
 
-        match self.receive_frame().await? {
+        match timeout(TRANSFER_COMPLETION_TIMEOUT, self.receive_frame())
+            .await
+            .map_err(|_| TransportError::Timeout)??
+        {
             PeerFrame::Control(ControlMessage::TransferComplete(complete))
                 if complete.transfer_id == transfer_id
                     && complete.bytes_received == file_size
@@ -944,9 +953,9 @@ where
     let mut hasher = blake3::Hasher::new();
 
     while received < offer.file_size {
-        let frame = frames
-            .next()
+        let frame = timeout(TRANSFER_INACTIVITY_TIMEOUT, frames.next())
             .await
+            .map_err(|_| TransportError::Timeout)?
             .ok_or(TransportError::Disconnected)??;
 
         match decode_frame(frame)? {
