@@ -96,3 +96,12 @@ Advertising and browsing are different operations. **Advertising is always gated
 - A mismatch aborts the connection. There is no global invalid-certificate bypass and no third-party CA, relay, or key server.
 
 The certificate verification and first-contact pinning implementation must use Rustls APIs and must be reviewed carefully in the identity and transport phases. No custom cipher, key exchange, signature scheme, or cryptographic primitive is introduced.
+
+
+## Identity storage
+
+The identity lives in `identity.json` inside a dedicated Yutani data directory. It contains a stable UUID, the device display name, the self-signed Ed25519 certificate, and its PKCS#8 private key.
+
+The private key is stored unencrypted on disk. On Unix, the directory is set to mode `0700` and the file to `0600`. On Windows, the file inherits the directory's access-control list, so the application data directory must remain user-private. Do not sync or share this file.
+
+The advertised fingerprint is a BLAKE3 digest of the DER certificate and is labelled `blake3:`. It is a discovery hint only. A peer must still authenticate the TLS certificate and perform first-contact comparison before trusting the device.
