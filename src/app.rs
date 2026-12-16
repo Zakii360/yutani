@@ -71,11 +71,15 @@ struct BrowseTask {
     task: JoinHandle<()>,
 }
 
+struct PendingPeer {
+    connection: PeerConnection,
+    peer: PeerIdentity,
+    sas: String,
+}
+
 struct PendingIncoming {
     connection: PeerConnection,
     offer: TransferOffer,
-    peer: PeerIdentity,
-    sas: String,
 }
 
 struct PendingOutgoing {
@@ -84,6 +88,7 @@ struct PendingOutgoing {
     file_name: String,
     file_size: u64,
     peer: PeerIdentity,
+    cleanup_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -106,6 +111,7 @@ pub struct App {
     receive_enabled: AtomicBool,
     receive_task: Mutex<Option<ReceiveTask>>,
     browse_task: Mutex<Option<BrowseTask>>,
+    pending_peers: Mutex<HashMap<Uuid, PendingPeer>>,
     pending_incoming: Mutex<HashMap<Uuid, PendingIncoming>>,
     pending_outgoing: Mutex<HashMap<Uuid, PendingOutgoing>>,
 }
@@ -130,6 +136,7 @@ impl App {
             receive_enabled: AtomicBool::new(false),
             receive_task: Mutex::new(None),
             browse_task: Mutex::new(None),
+            pending_peers: Mutex::new(HashMap::new()),
             pending_incoming: Mutex::new(HashMap::new()),
             pending_outgoing: Mutex::new(HashMap::new()),
         }))
@@ -277,6 +284,12 @@ impl App {
         let _ = task.stop.send(true);
         let join_result = task.task.await;
 
+        let pending_peers = {
+            let mut pending = self.pending_peers.lock().await;
+            pending.drain().collect::<Vec<_>>()
+        };
+        drop(pending_peers);
+
         let pending = {
             let mut pending = self.pending_incoming.lock().await;
             pending.drain().collect::<Vec<_>>()
@@ -353,6 +366,7 @@ impl App {
                 file_name,
                 file_size: metadata.len(),
                 peer: peer.clone(),
+                cleanup_dir: None,
             },
         );
 
@@ -367,6 +381,19 @@ impl App {
         Ok(request)
     }
 
+    pub async fn attach_outgoing_cleanup(
+        &self,
+        request_id: Uuid,
+        directory: PathBuf,
+    ) -> Result<(), AppError> {
+        let mut pending = self.pending_outgoing.lock().await;
+        let request = pending
+            .get_mut(&request_id)
+            .ok_or(AppError::OutgoingRequestNotFound)?;
+        request.cleanup_dir = Some(directory);
+        Ok(())
+    }
+
     pub async fn confirm_outgoing(
         self: &Arc<Self>,
         request_id: Uuid,
@@ -377,6 +404,9 @@ impl App {
         };
 
         if !approved {
+            if let Some(directory) = pending.cleanup_dir {
+                let _ = tokio::fs::remove_dir_all(directory).await;
+            }
             let _ = self.events.send(YutaniEvent::TransferStatusChanged {
                 transfer_id: request_id,
                 status: TransferStatus::Rejected,
@@ -409,13 +439,36 @@ impl App {
                     });
                 }
             }
+            if let Some(directory) = pending.cleanup_dir {
+                let _ = tokio::fs::remove_dir_all(directory).await;
+            }
         });
 
         Ok(())
     }
 
-    pub async fn accept_transfer(
+    pub async fn confirm_incoming_peer(
         self: &Arc<Self>,
+        request_id: Uuid,
+        approved: bool,
+    ) -> Result<(), AppError> {
+        let Some(mut pending) = self.pending_peers.lock().await.remove(&request_id) else {
+            return Err(AppError::PendingTransferNotFound);
+        };
+
+        if !approved {
+            return Ok(());
+        }
+
+        pending.connection.confirm_pairing();
+        let app = Arc::clone(self);
+        tokio::spawn(async move {
+            app.wait_for_offer(pending).await;
+        });
+        Ok(())
+    }
+
+    pub async fn accept_transfer(        self: &Arc<Self>,
         transfer_id: Uuid,
     ) -> Result<(), AppError> {
         let Some(mut pending) = self.pending_incoming.lock().await.remove(&transfer_id) else {
@@ -492,7 +545,7 @@ impl App {
             return;
         }
 
-        let mut connection = match PeerConnection::accept(socket, &self.identity, None).await {
+        let connection = match PeerConnection::accept(socket, &self.identity, None).await {
             Ok(connection) => connection,
             Err(_) => return,
         };
@@ -501,28 +554,47 @@ impl App {
             return;
         }
 
-        let offer = match timeout(OFFER_TIMEOUT, connection.receive_offer()).await {
+        let request_id = Uuid::new_v4();
+        let peer = connection.remote_identity().clone();
+        let sas = connection.pairing_code().to_owned();
+
+        self.pending_peers.lock().await.insert(
+            request_id,
+            PendingPeer {
+                connection,
+                peer: peer.clone(),
+                sas: sas.clone(),
+            },
+        );
+
+        let _ = self.events.send(YutaniEvent::IncomingPairingRequest {
+            request_id,
+            peer,
+            sas,
+        });
+    }
+
+    async fn wait_for_offer(self: Arc<Self>, mut pending: PendingPeer) {
+        let offer = match timeout(OFFER_TIMEOUT, pending.connection.receive_offer()).await {
             Ok(Ok(offer)) => offer,
             _ => return,
         };
 
         if !self.receive_enabled.load(Ordering::Acquire) {
-            let _ = connection
+            let _ = pending
+                .connection
                 .reject_transfer(offer.transfer_id, TransferRejectReason::Busy)
                 .await;
             return;
         }
 
-        let peer = connection.remote_identity().clone();
-        let sas = connection.pairing_code().to_owned();
-
+        let peer = pending.peer;
+        let sas = pending.sas;
         self.pending_incoming.lock().await.insert(
             offer.transfer_id,
             PendingIncoming {
-                connection,
+                connection: pending.connection,
                 offer: offer.clone(),
-                peer: peer.clone(),
-                sas: sas.clone(),
             },
         );
 
