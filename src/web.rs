@@ -119,6 +119,14 @@ async fn handle_socket(socket: axum::extract::ws::WebSocket, app: Arc<App>) {
         }
     }
 
+    for event in app.pending_events().await {
+        if let Ok(encoded) = serde_json::to_string(&event) {
+            if sender.send(Message::Text(encoded.into())).await.is_err() {
+                return;
+            }
+        }
+    }
+
     let initial = YutaniEvent::ReceiveModeChanged {
         enabled: app.is_receiving(),
     };
