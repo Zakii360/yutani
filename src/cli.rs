@@ -209,11 +209,10 @@ async fn receive(directory: PathBuf, port: u16) -> Result<()> {
                         let approved = read_yes_no("Do the codes match? Allow this device? [y/N] ")?;
                         app.confirm_incoming_peer(request_id, approved).await?;
                     }
-                    Ok(YutaniEvent::IncomingTransfer { peer, sas, offer }) => {
+                    Ok(YutaniEvent::IncomingTransfer { peer, sas: _, offer }) => {
                         println!();
                         println!("Incoming file from {}", peer.name);
                         println!("File: {} ({} bytes)", offer.file_name, offer.file_size);
-                        println!("Compare this code on both devices: {sas}");
                         if read_yes_no("Accept this file? [y/N] ")? {
                             app.accept_transfer(offer.transfer_id).await?;
                         } else {
