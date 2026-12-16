@@ -83,6 +83,13 @@ pub enum TransportError {
     InvalidFrame,
     #[error("peer sent an unexpected message")]
     UnexpectedMessage,
+    #[error("peer disconnected")]
+    Disconnected,
+    #[error("peer reported a protocol error ({code:?}): {message}")]
+    PeerProtocolError {
+        code: ProtocolErrorCode,
+        message: String,
+    },
     #[error("peer uses unsupported protocol version {0}")]
     UnsupportedProtocolVersion(u16),
     #[error("peer identity is invalid")]
@@ -189,7 +196,7 @@ pub struct PeerConnection {
 }
 
 impl PeerConnection {
-    /// Connect to a peer. Supply the fingerprint from mDNS when it is known.
+    /// Connect to a peer. Pass the device ID and certificate fingerprint from discovery when available.
     ///
     /// A missing expected fingerprint is allowed for first contact, but the
     /// pairing code must then be compared on both devices before accepting files.
@@ -227,9 +234,8 @@ impl PeerConnection {
 
     /// Complete a peer connection for an already accepted TCP socket.
     ///
-    /// The application must call this only after receive mode has been enabled
-    /// and its listener is accepting connections. Pass a known fingerprint
-    /// when the sender is already trusted.
+    /// Call this only after receive mode has been enabled and the peer listener
+    /// is accepting connections. Pass an expected identity when the sender is known.
     pub async fn accept(
         mut socket: TcpStream,
         identity: &Identity,
@@ -299,7 +305,7 @@ impl PeerConnection {
             .frames
             .next()
             .await
-            .ok_or(TransportError::UnexpectedMessage)??;
+            .ok_or(TransportError::Disconnected)??;
         decode_frame(frame)
     }
 
@@ -441,13 +447,18 @@ impl PeerConnection {
             PeerFrame::Control(ControlMessage::TransferComplete(_)) => {
                 Err(TransportError::FileChanged)
             }
-            PeerFrame::Control(ControlMessage::ProtocolError(error))
-                if error.code == ProtocolErrorCode::IntegrityMismatch =>
-            {
-                if actual_hash != expected_hash {
-                    Err(TransportError::FileChanged)
+            PeerFrame::Control(ControlMessage::ProtocolError(error)) => {
+                if error.code == ProtocolErrorCode::IntegrityMismatch {
+                    if actual_hash != expected_hash {
+                        Err(TransportError::FileChanged)
+                    } else {
+                        Err(TransportError::IntegrityMismatch)
+                    }
                 } else {
-                    Err(TransportError::IntegrityMismatch)
+                    Err(TransportError::PeerProtocolError {
+                        code: error.code,
+                        message: error.message,
+                    })
                 }
             }
             _ => Err(TransportError::UnexpectedMessage),
@@ -474,15 +485,33 @@ impl PeerConnection {
 
         validate_offer(offer)?;
         let directory = destination_dir.as_ref();
-        fs::create_dir_all(directory).await?;
+        if let Err(error) = fs::create_dir_all(directory).await {
+            self.report_protocol_error(
+                ProtocolErrorCode::InternalError,
+                "destination folder is unavailable",
+            )
+            .await;
+            return Err(TransportError::Io(error));
+        }
 
         let file_name = sanitize_file_name(&offer.file_name);
         let temporary_path = directory.join(format!(".yutani-{}.part", Uuid::new_v4()));
-        let mut temporary_file = OpenOptions::new()
+        let mut temporary_file = match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary_path)
-            .await?;
+            .await
+        {
+            Ok(file) => file,
+            Err(error) => {
+                self.report_protocol_error(
+                    ProtocolErrorCode::InternalError,
+                    "could not create a temporary file",
+                )
+                .await;
+                return Err(TransportError::Io(error));
+            }
+        };
 
         let receive_result = receive_chunks(
             &mut self.frames,
@@ -497,6 +526,23 @@ impl PeerConnection {
             Err(error) => {
                 drop(temporary_file);
                 let _ = fs::remove_file(&temporary_path).await;
+                if !matches!(&error, TransportError::TransferCancelled) {
+                    let (code, message) = match &error {
+                        TransportError::InvalidFrame => (
+                            ProtocolErrorCode::InvalidFrame,
+                            "received an invalid data frame",
+                        ),
+                        TransportError::UnexpectedMessage => (
+                            ProtocolErrorCode::InvalidMessage,
+                            "received an unexpected message during file transfer",
+                        ),
+                        _ => (
+                            ProtocolErrorCode::InternalError,
+                            "file transfer could not be written",
+                        ),
+                    };
+                    self.report_protocol_error(code, message).await;
+                }
                 return Err(error);
             }
         };
@@ -504,23 +550,32 @@ impl PeerConnection {
         if received_hash != offer.blake3_hash {
             drop(temporary_file);
             let _ = fs::remove_file(&temporary_path).await;
-            let _ = self
-                .send_control(&ControlMessage::ProtocolError(ProtocolError {
-                    code: ProtocolErrorCode::IntegrityMismatch,
-                    message: "received file did not match its BLAKE3 digest".to_owned(),
-                }))
-                .await;
+            self.report_protocol_error(
+                ProtocolErrorCode::IntegrityMismatch,
+                "received file did not match its BLAKE3 digest",
+            )
+            .await;
             return Err(TransportError::IntegrityMismatch);
         }
 
         if let Err(error) = temporary_file.flush().await {
             drop(temporary_file);
             let _ = fs::remove_file(&temporary_path).await;
+            self.report_protocol_error(
+                ProtocolErrorCode::InternalError,
+                "could not flush the received file",
+            )
+            .await;
             return Err(TransportError::Io(error));
         }
         if let Err(error) = temporary_file.sync_all().await {
             drop(temporary_file);
             let _ = fs::remove_file(&temporary_path).await;
+            self.report_protocol_error(
+                ProtocolErrorCode::InternalError,
+                "could not sync the received file",
+            )
+            .await;
             return Err(TransportError::Io(error));
         }
         drop(temporary_file);
@@ -535,6 +590,11 @@ impl PeerConnection {
             Ok(path) => path,
             Err(error) => {
                 let _ = fs::remove_file(&temporary_path).await;
+                self.report_protocol_error(
+                    ProtocolErrorCode::InternalError,
+                    "could not publish the received file",
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -547,6 +607,19 @@ impl PeerConnection {
         .await?;
 
         Ok(final_path)
+    }
+
+    async fn report_protocol_error(
+        &mut self,
+        code: ProtocolErrorCode,
+        message: &str,
+    ) {
+        let _ = self
+            .send_control(&ControlMessage::ProtocolError(ProtocolError {
+                code,
+                message: message.to_owned(),
+            }))
+            .await;
     }
 
     async fn finish_handshake(
@@ -949,6 +1022,13 @@ fn sanitize_file_name(input: &str) -> String {
         safe.insert(0, '_');
     }
 
+    while safe.encode_utf16().count() > 240 {
+        safe.pop();
+    }
+    if safe.is_empty() {
+        safe = "received-file".to_owned();
+    }
+
     safe
 }
 
@@ -1085,6 +1165,11 @@ mod tests {
         assert_eq!(client.pairing_code(), server.pairing_code());
         assert_eq!(client.remote_identity().id, server_identity.device_id());
         assert_eq!(server.remote_identity().id, client_identity.device_id());
+
+        assert!(matches!(
+            client.send_file(&source, |_| {}).await,
+            Err(TransportError::PairingNotConfirmed)
+        ));
 
         client.confirm_pairing();
         server.confirm_pairing();
