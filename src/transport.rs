@@ -189,7 +189,7 @@ impl EstablishedTls {
 /// An authenticated direct connection to another Yutani device.
 ///
 /// The SAS is derived from the TLS 1.3 exporter. Both peers receive the same
-/// six-digit value. On first contact, the users must compare it out of band
+/// four-digit value. On first contact, the users must compare it out of band
 /// before approving a transfer.
 pub struct PeerConnection {
     frames: PeerFrames,
