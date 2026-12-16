@@ -78,6 +78,7 @@ pub struct Handshake {
     pub protocol_version: u16,
     pub device_id: DeviceId,
     pub device_name: String,
+    pub certificate_fingerprint: String,
 }
 
 /// Metadata for one file. The filename is a display name, never a destination
@@ -146,6 +147,7 @@ pub enum ProtocolErrorCode {
     InvalidSequence,
     TransferNotFound,
     TransferSizeExceeded,
+    IntegrityMismatch,
     InternalError,
 }
 
