@@ -209,6 +209,11 @@ async fn receive(directory: PathBuf, port: u16) -> Result<()> {
                         let approved = read_yes_no("Do the codes match? Allow this device? [y/N] ")?;
                         app.confirm_incoming_peer(request_id, approved).await?;
                     }
+                    Ok(YutaniEvent::PeerKeyChanged { peer, expected_fingerprint, actual_fingerprint }) => {
+                        eprintln!("SECURITY: blocked {} because its saved identity key changed.", peer.name);
+                        eprintln!("Expected: {expected_fingerprint}");
+                        eprintln!("Received: {actual_fingerprint}");
+                    }
                     Ok(YutaniEvent::IncomingTransfer { peer, sas: _, offer }) => {
                         println!();
                         println!("Incoming file from {}", peer.name);
