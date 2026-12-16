@@ -73,6 +73,11 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
   </section>
 
   <section>
+    <div class="section-head"><h2>Connection requests</h2></div>
+    <div class="section-body" id="pairings"><div class="empty">No connection requests.</div></div>
+  </section>
+
+  <section>
     <div class="section-head"><h2>Incoming requests</h2></div>
     <div class="section-body" id="incoming"><div class="empty">No incoming requests.</div></div>
   </section>
@@ -91,6 +96,7 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
 <script>
 (() => {
   const devices = new Map();
+  const pairings = new Map();
   const incoming = new Map();
   const outgoing = new Map();
   const transfers = new Map();
@@ -181,6 +187,29 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
     }
   }
 
+  function renderPairings(){
+    const root = $("pairings");
+    root.replaceChildren();
+    if(!pairings.size){ root.append(element("div","empty","No connection requests.")); return; }
+    for(const [id,request] of pairings){
+      const row = element("div","transfer-row");
+      row.append(element("div","name",request.peer.name + " wants to connect"));
+      row.append(element("div","meta","Compare this code on both devices before continuing"));
+      row.append(element("div","code",request.sas));
+      const actions = element("div","actions");
+      actions.append(button("Don't allow",() => {
+        send({type:"confirm_incoming_peer",payload:{request_id:id,approved:false}});
+        pairings.delete(id); renderPairings();
+      }));
+      actions.append(button("Code matches, allow",() => {
+        send({type:"confirm_incoming_peer",payload:{request_id:id,approved:true}});
+        pairings.delete(id); renderPairings();
+      },true));
+      row.append(actions);
+      root.append(row);
+    }
+  }
+
   function renderIncoming(){
     const root = $("incoming");
     root.replaceChildren();
@@ -188,8 +217,7 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
     for(const [id,request] of incoming){
       const row = element("div","transfer-row");
       row.append(element("div","name",request.peer.name + " wants to send " + request.offer.file_name));
-      row.append(element("div","meta",fileSize(request.offer.file_size) + " · Compare this code on both devices"));
-      row.append(element("div","code",request.sas));
+      row.append(element("div","meta",fileSize(request.offer.file_size) + " · The connection has been verified"));
       const actions = element("div","actions");
       actions.append(button("Decline",() => {
         send({type:"reject_transfer",payload:{transfer_id:id}});
@@ -254,6 +282,8 @@ footer{font-size:11px;color:#8b9298;text-align:center;margin-top:24px}
         $("receive-toggle").checked = !!data.enabled;
         $("receiving").textContent = data.enabled ? "On" : "Off";
         break;
+      case "incoming_pairing_request":
+        pairings.set(data.request_id,data); renderPairings(); break;
       case "incoming_transfer":
         incoming.set(data.offer.transfer_id,data); renderIncoming(); break;
       case "outgoing_pairing_request":
