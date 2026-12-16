@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::{
     identity::{Identity, IdentityError},
     protocol::{
-        ControlMessage, DeviceInfo, FileChunk, Handshake, PeerIdentity, ProtocolError,
+        ControlMessage, DeviceId, DeviceInfo, FileChunk, Handshake, PeerIdentity, ProtocolError,
         ProtocolErrorCode, TransferAccept, TransferCancel, TransferComplete, TransferOffer,
         TransferProgress, TransferReject, TransferRejectReason, PROTOCOL_VERSION,
         CONTROL_FRAME_KIND, FILE_CHUNK_FRAME_KIND, FILE_CHUNK_HEADER_SIZE,
