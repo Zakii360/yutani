@@ -1,12 +1,18 @@
-# Yutani
+# yutani
 
-Yutani transfers files directly between devices on the same local network. Each device runs its own Yutani process and connects to the receiving device without a cloud account, central server, or file-hosting service.
+In Japanese, `yutani` stands for "`Hot Spring Valley`"
 
-Yutani is under active development. The protocol and command-line interface may change.
+That's exactly what I see business offices as - Hot Spring Valleys
+
+So what if there was a better solution for file transfer? A cheaper one? One where you don't have to worry about losing your files on a NAS or have them (I have to finish this later this keyboard I'm typing on is ahh)
+
+yutani transfers files directly between devices on the same local network. Each device runs its own yutani process and connects to the receiving device without a cloud account, central server, or file-hosting service.
+
+yutani is under active development. The protocol and command-line interface may change.
 
 ## What it does
 
-- Discovers receiving Yutani devices on a LAN using mDNS/DNS-SD.
+- Discovers receiving yutani devices on a LAN using mDNS/DNS-SD.
 - Transfers files directly between peers over TLS 1.3.
 - Provides a local web dashboard and a command-line interface.
 - Keeps receiving disabled until the user turns it on.
@@ -23,7 +29,7 @@ There is no relay, account system, cloud storage, or third-party transfer server
 
 The current implementation is for direct transfers over a local network. It is not a Wi-Fi extender or a general-purpose mesh network. Devices need a working network path to one another.
 
-**Yutani Bounce** is a planned store-and-forward mode. It would allow opted-in devices to hold encrypted bundles and forward them when another trusted device becomes reachable. Bounce is not implemented yet. Its relays will need file-level encryption to the final recipient; encrypting each network hop alone is not enough.
+**yutani Bounce** is a planned store-and-forward mode. It would allow opted-in devices to hold encrypted bundles and forward them when another trusted device becomes reachable. Bounce is not implemented yet. Its relays will need file-level encryption to the final recipient; encrypting each network hop alone is not enough.
 
 See [the Bounce roadmap](docs/yutani-bounce.md).
 
@@ -33,7 +39,7 @@ See [the Bounce roadmap](docs/yutani-bounce.md).
 - Rust 1.89 or newer.
 - Devices connected to the same reachable local network.
 - mDNS/DNS-SD multicast available on that network.
-- The receiving device's Yutani transfer port allowed through its firewall. The default is TCP 7701.
+- The receiving device's yutani transfer port allowed through its firewall. The default is TCP 7701.
 
 Some guest and corporate Wi-Fi networks isolate wireless clients or block multicast. On those networks, discovery or direct transfers may not work even when both devices have internet access.
 
@@ -60,7 +66,7 @@ You can also run commands through Cargo with `cargo run --`.
 yutani serve
 ```
 
-Open the address printed by Yutani, normally:
+Open the address printed by yutani, normally:
 
 ```text
 http://127.0.0.1:7700
@@ -98,7 +104,7 @@ First enable receiving on the destination device. Then run:
 yutani send ./report.pdf --to "Office laptop"
 ```
 
-The `--to` value can be a discovered device name, device UUID, or IP address. Yutani displays the session verification phrase. Compare it with the phrase shown on the other device before approving the connection and transfer.
+The `--to` value can be a discovered device name, device UUID, or IP address. yutani displays the session verification phrase. Compare it with the phrase shown on the other device before approving the connection and transfer.
 
 ### Receive from the terminal
 
@@ -120,7 +126,7 @@ Run `yutani --help` or `yutani <command> --help` for command options.
 
 ## Local data
 
-Yutani stores its device identity and approved peer fingerprints in a per-user data directory.
+yutani stores its device identity and approved peer fingerprints in a per-user data directory.
 
 Set `YUTANI_HOME` to override the location. Otherwise the defaults are:
 
@@ -135,9 +141,9 @@ Important files:
 - `identity.json`: the device ID, Ed25519 certificate, and private key.
 - `known_peers.json`: fingerprints for peers approved by this device.
 
-The private key in `identity.json` is stored unencrypted. Yutani restricts file permissions on Unix and relies on the Windows directory ACL. Keep the data directory private. Do not publish, share, or copy an identity file to another device.
+The private key in `identity.json` is stored unencrypted. yutani restricts file permissions on Unix and relies on the Windows directory ACL. Keep the data directory private. Do not publish, share, or copy an identity file to another device.
 
-Received files are written to the selected download directory. The dashboard's temporary outgoing uploads are stored under the Yutani data directory and removed after the request completes, is rejected, or expires.
+Received files are written to the selected download directory. The dashboard's temporary outgoing uploads are stored under the yutani data directory and removed after the request completes, is rejected, or expires.
 
 ## Security model
 
